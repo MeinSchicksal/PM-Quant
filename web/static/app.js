@@ -1570,8 +1570,8 @@ function updateOverview(live, hist) {
   }
   const winSeqEl = $("qm-win-sequence");
   if (winSeqEl) {
-    const recentTraded = chronoRecords.filter((r) => r.traded).slice(-16);
-    const seqSlots = 16;
+    const recentTraded = chronoRecords.filter((r) => r.traded).slice(-15);
+    const seqSlots = 15;
     const padCnt = Math.max(0, seqSlots - recentTraded.length);
     const cells = [];
     for (let i = 0; i < padCnt; i++) {
@@ -1584,10 +1584,10 @@ function updateOverview(live, hist) {
       const winTxt = slugToWindowText(r.slug, r.start_ts, r.end_ts).range || r.slug;
       cells.push(`<span class="qm-form-cell ${cls}" title="${escapeHtml(winTxt)} · ${lbl} ${fmtMoney(p, true)}">${lbl}</span>`);
     });
-    // 按每 4 格一组（4×4 = 16）分段渲染，一眼可读易数
+    // 按每 5 格一组（3×5 = 15）分段渲染，一眼可读易数
     const groups = [];
-    for (let g = 0; g < seqSlots; g += 4) {
-      groups.push(`<div class="qm-form-group">${cells.slice(g, g + 4).join("")}</div>`);
+    for (let g = 0; g < seqSlots; g += 5) {
+      groups.push(`<div class="qm-form-group">${cells.slice(g, g + 5).join("")}</div>`);
     }
     setHtmlIfChanged(winSeqEl, groups.join(""));
   }

@@ -4416,14 +4416,13 @@ html, body {
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   }
   .curve-meta-pill {
-    height: 25px;
-    padding: 0 8px;
-    border-radius: 7px;
-    font-size: 11px;
+    padding-left: 0;
+    border-left: none;
+    font-size: 11.5px;
   }
   .curve-meta-pill .cm-label,
   .curve-meta-pill .cm-val {
-    font-size: 11px;
+    font-size: 11.5px;
   }
   .curve-head-right {
     width: 100%;
@@ -6582,11 +6581,11 @@ html[data-theme="dark"] .prob-teal {
   font-variant-numeric: tabular-nums;
 }
 
-/* 1. Effective Win Rate: 4x4 Grouped 16-Trade Outcome Sequence Strip */
+/* 1. Effective Win Rate: 3x5 Grouped 15-Trade Outcome Sequence Strip */
 .qm-form-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   height: 24px;
   align-items: stretch;
   margin: 2px 0;
@@ -6595,7 +6594,7 @@ html[data-theme="dark"] .prob-teal {
 .qm-form-group {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
   align-items: stretch;
 }
@@ -6603,7 +6602,7 @@ html[data-theme="dark"] .prob-teal {
 .qm-form-group:not(:last-child)::after {
   content: "";
   position: absolute;
-  right: -5.5px;
+  right: -6.5px;
   top: 5px;
   bottom: 5px;
   width: 1px;
@@ -7040,69 +7039,51 @@ html[data-theme="dark"] .prob-teal {
   gap: 10px;
 }
 
+/* Borderless Minimal Runtime Metadata (clean hairline divider + unified sans typography) */
 .curve-meta-pill {
   display: inline-flex;
   align-items: center;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  font-size: 11.5px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 500;
-  color: #64748b;
+  color: var(--caption);
   white-space: nowrap;
-  line-height: 1;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
-}
-
-.curve-meta-pill:hover {
-  border-color: #cbd5e1;
+  line-height: 1.2;
 }
 
 .curve-meta-pill .cm-item {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  line-height: 1;
-}
-
-.curve-meta-pill .cm-clock-icon {
-  color: #64748b;
-  flex-shrink: 0;
-  opacity: 0.9;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.2;
 }
 
 .curve-meta-pill .cm-label {
-  color: #64748b;
-  font-size: 11.5px;
+  color: var(--caption);
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 500;
 }
 
 .curve-meta-pill strong,
 .curve-meta-pill .cm-val {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 [data-theme="dark"] .curve-meta-pill {
-  background: rgba(30, 41, 59, 0.55);
-  border-color: rgba(148, 163, 184, 0.2);
-  color: #94a3b8;
-}
-
-[data-theme="dark"] .curve-meta-pill .cm-clock-icon,
-[data-theme="dark"] .curve-meta-pill .cm-label {
-  color: #94a3b8;
+  border-left-color: rgba(148, 163, 184, 0.22);
 }
 
 [data-theme="dark"] .curve-meta-pill strong,
 [data-theme="dark"] .curve-meta-pill .cm-val {
-  color: #e2e8f0;
+  color: #cbd5e1;
 }
 
 .curve-stat-strip {
