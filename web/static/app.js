@@ -2065,18 +2065,25 @@ function initEquityCurveInteractions() {
     tooltip.hidden = false;
   };
 
+  let lastTouchEndAt = 0;
+
+  const clearHover = () => {
+    if (equityHoverIdx === null && tooltip.hidden) return;
+    equityHoverIdx = null;
+    canvas.style.cursor = "default";
+    tooltip.hidden = true;
+    if (cachedHistory) drawEquityCurve(cachedHistory);
+  };
+
   canvas.addEventListener("mousemove", (e) => {
+    // 屏蔽手机端 touchend 后浏览器合成的延迟 mousemove，避免松手后绿点与竖线回弹粘死
+    if (Date.now() - lastTouchEndAt < 650) return;
     const hit = findNearestIdx(e.clientX);
     if (!hit) return;
     renderTooltipAt(hit.bestIdx);
   });
 
-  canvas.addEventListener("mouseleave", () => {
-    equityHoverIdx = null;
-    canvas.style.cursor = "default";
-    tooltip.hidden = true;
-    if (cachedHistory) drawEquityCurve(cachedHistory);
-  });
+  canvas.addEventListener("mouseleave", clearHover);
 
   canvas.addEventListener("touchstart", (e) => {
     const t = e.touches && e.touches[0];
@@ -2090,6 +2097,16 @@ function initEquityCurveInteractions() {
     if (!t) return;
     const hit = findNearestIdx(t.clientX);
     if (hit) renderTooltipAt(hit.bestIdx);
+  }, { passive: true });
+
+  canvas.addEventListener("touchend", () => {
+    lastTouchEndAt = Date.now();
+    clearHover();
+  }, { passive: true });
+
+  canvas.addEventListener("touchcancel", () => {
+    lastTouchEndAt = Date.now();
+    clearHover();
   }, { passive: true });
 }
 
