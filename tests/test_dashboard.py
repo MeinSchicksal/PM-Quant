@@ -256,6 +256,10 @@ class TestInvestorDashboard(unittest.TestCase):
                     self.assertIn("conn-status-modal", html)
                     self.assertNotIn("side-storage-row", html)
                     self.assertIn("settings-modal", html)
+                    self.assertIn("exec-legend-maker", html)
+                    self.assertIn("filter-btn-maker", html)
+                    self.assertIn("af-btn-key", html)
+                    self.assertIn("v3.5", html)
                 # /m seamlessly redirects to the single unified responsive dashboard /
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/m", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
@@ -270,6 +274,18 @@ class TestInvestorDashboard(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     self.assertIn("today_pnl", hist_data)
                     self.assertIn("daily_summary", hist_data)
+                    sf = hist_data.get("strategy_features") or {}
+                    self.assertFalse(sf.get("maker_enabled"))
+                    self.assertTrue(sf.get("flip_enabled"))
+                    self.assertTrue(sf.get("pyramid_enabled"))
+                    self.assertNotIn("MIN_TAKER_EDGE", hist_data)
+                    self.assertNotIn("FLIP_MAX_PRICE", hist_data)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/live", timeout=3) as resp:
+                    live_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(resp.status, 200)
+                    sf_live = live_data.get("strategy_features") or {}
+                    self.assertFalse(sf_live.get("maker_enabled"))
+                    self.assertTrue(sf_live.get("flip_enabled"))
             finally:
                 httpd.shutdown()
                 httpd.server_close()

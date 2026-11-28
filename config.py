@@ -114,7 +114,7 @@ PARAMS = {
     "PYRAMID_MAX_SPREAD": 0.08,
     "PYRAMID_MIN_MAKER_EDGE": 0.06,
     "PYRAMID_MIN_TAKER_EDGE": 0.035,  # 与开仓基础边际一致，消除伪精度碎步微调
-    "ENABLE_REVERSAL_FLIP": False,    # 伦敦服务器实测(56场反手胜率44.6%/仅+$4.98/t=+0.23)与4日回放(69场净亏-$4.79)双证伪：默认关闭反手，保留顺势加仓
+    "ENABLE_REVERSAL_FLIP": True,     # 3日伦敦反事实铁证(116场反手净增量+$67.72, 3/3日全正, 猜中率64.5%) + 4日429场L2回放(+$228.99->+$250.67, t=4.07->5.07, 胜率66.8%->73.8%)：开启终局保本反转调仓
     "FLIP_ALLOW_MAKER": False,        # 反转仅使用 Taker IOC
     "FLIP_ALLOW_MULTI": False,        # 单窗最多完整翻面 1 次，防 V 型双杀
     "MAX_FLIPS_PER_WINDOW": 1,
@@ -123,7 +123,7 @@ PARAMS = {
     "FLIP_MIN_OPP_PROB": 0.58,
     "FLIP_MAX_PAIR_COST": 2.00,
     "FLIP_MIN_PRICE": 0.20,
-    "FLIP_MAX_PRICE": 0.68,           # 绝不为强行回本去买 >$0.68 的高价负赔率单
+    "FLIP_MAX_PRICE": 0.64,           # v3.5: 3日伦敦反事实拆解 <=$0.64(122笔)净增量+$70.22，>$0.64(16笔)净亏-$2.50，锁定反手上限$0.64拒接高价负赔率单
     "FLIP_MAX_SPREAD": 0.10,
     "FLIP_MIN_MAKER_EDGE": 0.055,
     "FLIP_MIN_TAKER_EDGE": 0.035,     # 与基础 Taker 边际对齐
@@ -226,7 +226,7 @@ def validate_params(params=None):
         errors.append("ENTRY_MIN_PRICE exceeds ENTRY_MAX_PRICE")
     if float(p.get("PYRAMID_MIN_PRICE", 0.20)) > float(p.get("PYRAMID_MAX_PRICE", 0.65)):
         errors.append("PYRAMID_MIN_PRICE exceeds PYRAMID_MAX_PRICE")
-    if float(p.get("FLIP_MIN_PRICE", 0.20)) > float(p.get("FLIP_MAX_PRICE", 0.68)):
+    if float(p.get("FLIP_MIN_PRICE", 0.20)) > float(p.get("FLIP_MAX_PRICE", 0.64)):
         errors.append("FLIP_MIN_PRICE exceeds FLIP_MAX_PRICE")
     if float(p.get("FLIP_MAX_SHARES", 10.0)) < float(p.get("MIN_ORDER_SHARES", 5.0)):
         errors.append("FLIP_MAX_SHARES is below MIN_ORDER_SHARES")

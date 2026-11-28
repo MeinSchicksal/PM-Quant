@@ -172,6 +172,49 @@ let modalChartGeom = null;
 let modalShowDeBasisSpot = false;
 let modalActionFilterMode = "all"; // "all" | "fill" | "order"
 let modalCurrentSlug = null;
+let strategyFeatures = {
+  maker_enabled: false,
+  pyramid_enabled: true,
+  flip_enabled: true,
+  circuit_breaker_enabled: false,
+};
+
+function syncStrategyFeatures(payload) {
+  const sf = payload?.strategy_features;
+  if (!sf || typeof sf !== "object") return strategyFeatures;
+  strategyFeatures = {
+    maker_enabled: Boolean(sf.maker_enabled),
+    pyramid_enabled: Boolean(sf.pyramid_enabled),
+    flip_enabled: Boolean(sf.flip_enabled),
+    circuit_breaker_enabled: Boolean(sf.circuit_breaker_enabled),
+  };
+  return strategyFeatures;
+}
+
+function isExecChannelVisible(key, count) {
+  if (key === "taker") return true;
+  if (Number(count || 0) > 0) return true;
+  if (key === "maker") return Boolean(strategyFeatures.maker_enabled);
+  if (key === "flip") return Boolean(strategyFeatures.flip_enabled);
+  return true;
+}
+
+function syncHistoryFilterButtons(hist) {
+  const eb = hist?.execution_breakdown || {};
+  const makerVisible = isExecChannelVisible("maker", eb.maker?.count || 0);
+  const flipVisible = isExecChannelVisible("flip", eb.flip?.count || 0);
+  const makerBtn = $("filter-btn-maker");
+  const flipBtn = $("filter-btn-flip");
+  if (makerBtn) makerBtn.hidden = !makerVisible;
+  if (flipBtn) flipBtn.hidden = !flipVisible;
+
+  if ((historyFilterMode === "maker" && !makerVisible) || (historyFilterMode === "flip" && !flipVisible)) {
+    historyFilterMode = "all";
+    document.querySelectorAll("#history-filter-group .filter-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === "all");
+    });
+  }
+}
 
 // ============================================================================
 // TOAST NOTIFICATION SYSTEM
@@ -1348,15 +1391,26 @@ function updateOverview(live, hist) {
   }
 
   // Lower Right: Execution Structure Attribution (Unified Flat-Card Visuals)
+  syncStrategyFeatures(hist);
   const eb = hist.execution_breakdown || {};
-  const ebTotalCnt = ["maker", "taker", "flip"].reduce((s, k) => s + Number(eb[k]?.count || 0), 0);
-  [
-    ["maker", "exec-card-maker", "exec-maker-cnt", "exec-maker-pnl", "exec-maker-wr", "exec-maker-bar", "exec-maker-avg", "exec-share-maker", "exec-pct-maker"],
-    ["taker", "exec-card-taker", "exec-taker-cnt", "exec-taker-pnl", "exec-taker-wr", "exec-taker-bar", "exec-taker-avg", "exec-share-taker", "exec-pct-taker"],
-    ["flip", "exec-card-flip", "exec-flip-cnt", "exec-flip-pnl", "exec-flip-wr", "exec-flip-bar", "exec-flip-avg", "exec-share-flip", "exec-pct-flip"],
-  ].forEach(([key, cardId, cntId, pnlId, wrId, barId, avgId, shareId, pctId]) => {
+  const execChannelSpecs = [
+    ["maker", "exec-card-maker", "exec-maker-cnt", "exec-maker-pnl", "exec-maker-wr", "exec-maker-bar", "exec-maker-avg", "exec-share-maker", "exec-pct-maker", "exec-legend-maker"],
+    ["taker", "exec-card-taker", "exec-taker-cnt", "exec-taker-pnl", "exec-taker-wr", "exec-taker-bar", "exec-taker-avg", "exec-share-taker", "exec-pct-taker", "exec-legend-taker"],
+    ["flip", "exec-card-flip", "exec-flip-cnt", "exec-flip-pnl", "exec-flip-wr", "exec-flip-bar", "exec-flip-avg", "exec-share-flip", "exec-pct-flip", "exec-legend-flip"],
+  ];
+  const ebTotalCnt = execChannelSpecs.reduce((s, [k]) => {
+    const c = Number(eb[k]?.count || 0);
+    return isExecChannelVisible(k, c) ? s + c : s;
+  }, 0);
+  execChannelSpecs.forEach(([key, cardId, cntId, pnlId, wrId, barId, avgId, shareId, pctId, legendId]) => {
     const item = eb[key] || { count: 0, wins: 0, losses: 0, win_rate: 0, pnl: 0 };
     const c = Number(item.count || 0);
+    const visible = isExecChannelVisible(key, c);
+    if ($(cardId)) $(cardId).hidden = !visible;
+    if ($(shareId)) $(shareId).hidden = !visible;
+    if ($(legendId)) $(legendId).hidden = !visible;
+    if (!visible) return;
+
     const w = Number(item.wins || 0);
     const l = Number(item.losses || 0);
     const wr = Number(item.win_rate || 0);
@@ -1389,6 +1443,7 @@ function updateOverview(live, hist) {
       card.title = "点击筛选该通道的历史场次记录";
     }
   });
+  syncHistoryFilterButtons(hist);
 
   // Active Round Card in Overview
   const liveStatusPill = $("overview-live-status");
@@ -2058,6 +2113,8 @@ function renderHistoryTable(hist) {
   const countEl = $("history-count");
   if (!tbody) return;
   _renderedCurrency.history = displayCurrency;
+  syncStrategyFeatures(hist);
+  syncHistoryFilterButtons(hist);
 
   const rawRecords = Array.isArray(hist?.records) ? hist.records : [];
   const totalServerRounds = Number(hist?.records_total || hist?.total_rounds || rawRecords.length);
@@ -2148,6 +2205,7 @@ function triggerCardShimmer(cardEl) {
 }
 
 function updateMarket(live) {
+  syncStrategyFeatures(live);
   if (!live || live.status === "idle") return;
   _renderedCurrency.market = displayCurrency;
 
@@ -2648,6 +2706,23 @@ function renderActionFeed(actions, startTs = 0) {
   if (!list) return;
 
   const arr = Array.isArray(actions) ? actions : [];
+  const hasQueueActions = Boolean(strategyFeatures.maker_enabled) || arr.some((raw) => {
+    const act = String(raw?.action || raw?.kind || "").toLowerCase();
+    return act === "quote" || act === "cancel";
+  });
+  const keyBtn = $("af-btn-key");
+  const fillBtn = $("af-btn-fill");
+  if (keyBtn) keyBtn.hidden = !hasQueueActions;
+  if (fillBtn) fillBtn.textContent = hasQueueActions ? "仅成交" : "成交记录";
+  if (!hasQueueActions && liveActionFilterMode === "key") {
+    liveActionFilterMode = "fill";
+    const filterWrap = $("action-feed-filter");
+    if (filterWrap) {
+      filterWrap.querySelectorAll(".af-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.af === "fill");
+      });
+    }
+  }
   if (countEl) countEl.textContent = `${arr.length} 笔`;
   syncChartPinButton();
 
@@ -2689,7 +2764,9 @@ function renderActionFeed(actions, startTs = 0) {
   });
 
   if (filtered.length === 0) {
-    const emptyTitle = liveActionFilterMode === "key" ? "本轮暂无成交或挂撤" : "当前筛选下暂无记录";
+    const emptyTitle = liveActionFilterMode === "key"
+      ? (hasQueueActions ? "本轮暂无成交或挂撤" : "本轮暂未出手")
+      : (liveActionFilterMode === "fill" ? "本轮暂未出手" : "当前筛选下暂无记录");
     setHtmlIfChanged(list, `
       <li class="action-empty console-empty">
         <span class="ce-title">${emptyTitle}</span>
@@ -4025,13 +4102,17 @@ function renderModalDetailContent(winData, rec) {
   const cancelCount = enrichedActions.filter((x) => !x.isFill && String(x.raw.action || "").toLowerCase() !== "quote").length;
   const grossFillCost = upFillCost + dnFillCost;
   const feeDiff = Math.max(0, cost - grossFillCost);
-  const feeText = feeDiff >= 0.005 ? `含手续费 $${feeDiff.toFixed(2)}` : "Maker 零手续费";
+  const feeText = feeDiff >= 0.005 ? `含手续费 $${feeDiff.toFixed(2)}` : (makerFills > 0 ? "Maker 零手续费" : "");
 
   const roiPct = cost > 0.01 ? ((pnl / cost) * 100).toFixed(1) : "0.0";
   const roiSign = pnl > 0 ? "+" : "";
   const maxHeldSh = Math.max(upShares, dnShares);
   const perSharePnl = maxHeldSh > 0 ? pnl / maxHeldSh : 0;
 
+  if (modalActionFilterMode === "order" && orderActionCount === 0) {
+    modalActionFilterMode = "all";
+  }
+  const orderFilterLabel = quoteCount > 0 ? `挂单与撤单 ${orderActionCount}` : `未成与拦截 ${orderActionCount}`;
   const visibleActions = enrichedActions.filter((item) => {
     if (modalActionFilterMode === "fill") return item.isFill;
     if (modalActionFilterMode === "order") return !item.isFill;
@@ -4108,18 +4189,18 @@ function renderModalDetailContent(winData, rec) {
       <div class="detail-card-head">
         <span class="detail-card-title"><span>撮合与策略决策流水</span><span class="detail-count-pill">${actions.length} 条</span></span>
         ${
-          actions.length > 0
+          actions.length > 0 && orderActionCount > 0
             ? `<div class="modal-table-filters" id="modal-table-filter-group">
                 <button type="button" class="modal-tf-btn ${modalActionFilterMode === "all" ? "active" : ""}" data-mtf="all">全部 ${enrichedActions.length}</button>
                 <button type="button" class="modal-tf-btn ${modalActionFilterMode === "fill" ? "active" : ""}" data-mtf="fill">仅看成交 ${fillActionCount}</button>
-                <button type="button" class="modal-tf-btn ${modalActionFilterMode === "order" ? "active" : ""}" data-mtf="order">挂单与撤单 ${orderActionCount}</button>
+                <button type="button" class="modal-tf-btn ${modalActionFilterMode === "order" ? "active" : ""}" data-mtf="order">${orderFilterLabel}</button>
               </div>`
             : ""
         }
       </div>
       ${
         actions.length === 0
-          ? `<div class="modal-empty-state">本轮全程观望，未触发开仓或挂单动作</div>`
+          ? `<div class="modal-empty-state">${strategyFeatures.maker_enabled ? "本轮全程观望，未触发开仓或挂单动作" : "本轮全程观望，未触发开仓动作"}</div>`
           : `<div class="table-wrap">
               <table class="detail-actions-table">
                 <thead>

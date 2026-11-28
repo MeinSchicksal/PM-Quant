@@ -89,6 +89,16 @@ def _resolve_ledger_dir(batch: str):
 ATTRIBUTION_MIN_SAMPLES = 30
 
 
+def _strategy_features() -> dict:
+    """Public non-sensitive feature toggles so the dashboard hides disabled modules."""
+    return {
+        "maker_enabled": bool(config.PARAMS.get("ENABLE_MAKER_ENTRY", False)),
+        "pyramid_enabled": bool(config.PARAMS.get("ENABLE_PYRAMID_ADD", False)),
+        "flip_enabled": bool(config.PARAMS.get("ENABLE_REVERSAL_FLIP", False)),
+        "circuit_breaker_enabled": bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", False)),
+    }
+
+
 def _num(value, default=0.0):
     try:
         return float(value)
@@ -1109,10 +1119,17 @@ class QuantHandler(BaseHTTPRequestHandler):
             self.send_json({"batches": available, "current_batch": config.BATCH_ID})
         elif path == "/api/live":
             active = _read_live()
+            feats = _strategy_features()
             if active:
-                payload = dict(active, server_time=time.time())
+                payload = dict(active, server_time=time.time(), strategy_features=feats)
             else:
-                payload = {"status": "idle", "batch_id": config.BATCH_ID, "server_time": time.time(), "message": "当前没有进行中的轮次"}
+                payload = {
+                    "status": "idle",
+                    "batch_id": config.BATCH_ID,
+                    "server_time": time.time(),
+                    "strategy_features": feats,
+                    "message": "当前没有进行中的轮次",
+                }
             self.send_json(payload)
         elif path == "/api/window":
             qs = parse_qs(parsed.query)
@@ -1221,7 +1238,9 @@ class QuantHandler(BaseHTTPRequestHandler):
                 if config.LEDGERS_DIR.exists() else ()
             )
             today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")
-            hist_cache_key = (target_batch, include_details, record_limit, sum_sig, active_sig, available_batches, today_cal)
+            feats = _strategy_features()
+            feats_sig = tuple(sorted(feats.items()))
+            hist_cache_key = (target_batch, include_details, record_limit, sum_sig, active_sig, available_batches, today_cal, feats_sig)
             if not include_details:
                 with _HISTORY_CACHE_LOCK:
                     cached_pair = _HISTORY_CACHE.get(hist_cache_key)
@@ -1605,6 +1624,7 @@ class QuantHandler(BaseHTTPRequestHandler):
                 "brier_model": agg.get("brier_model"),
                 "brier_market": agg.get("brier_market"),
                 "execution_breakdown": agg.get("execution_breakdown") or {},
+                "strategy_features": feats,
                 "experiment_start_ts": exp_start_ts if exp_start_ts > 0 else None,
                 "elapsed_seconds": round(elapsed_s, 1),
                 "elapsed_hours": round(elapsed_h, 2),

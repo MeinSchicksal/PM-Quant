@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.3.8">
+  <link rel="stylesheet" href="/static/style.css?v=3.5.0">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -21,7 +21,7 @@
         </span>
         <span class="brand-name">PM-QUANT</span>
       </a>
-      <span class="brand-version" id="page-version">v3.3</span>
+      <span class="brand-version" id="page-version">v3.5</span>
     </div>
 
     <div class="sidebar-top">
@@ -437,9 +437,9 @@
               <span class="exec-share-seg is-flip" id="exec-share-flip" style="width: 0%"></span>
             </div>
             <div class="exec-share-legend">
-              <span><i class="es-dot is-maker"></i>Maker <strong id="exec-pct-maker">0%</strong></span>
-              <span><i class="es-dot is-taker"></i>Taker <strong id="exec-pct-taker">0%</strong></span>
-              <span><i class="es-dot is-flip"></i>反转调仓 <strong id="exec-pct-flip">0%</strong></span>
+              <span id="exec-legend-maker"><i class="es-dot is-maker"></i>Maker <strong id="exec-pct-maker">0%</strong></span>
+              <span id="exec-legend-taker"><i class="es-dot is-taker"></i>Taker <strong id="exec-pct-taker">0%</strong></span>
+              <span id="exec-legend-flip"><i class="es-dot is-flip"></i>反转调仓 <strong id="exec-pct-flip">0%</strong></span>
             </div>
           </div>
 
@@ -700,9 +700,9 @@
             <!-- Segmented Filter Control & Inline Timeline Feed (Includes Strategy Thought History) -->
             <div class="console-feed-bar">
               <div class="console-seg-tabs" id="action-feed-filter" role="tablist" aria-label="流水与思路筛选">
-                <button type="button" class="af-btn active" data-af="key">成交/挂撤</button>
-                <button type="button" class="af-btn" data-af="fill">仅成交</button>
-                <button type="button" class="af-btn" data-af="thoughts">策略思路</button>
+                <button type="button" class="af-btn active" id="af-btn-key" data-af="key">成交/挂撤</button>
+                <button type="button" class="af-btn" id="af-btn-fill" data-af="fill">仅成交</button>
+                <button type="button" class="af-btn" id="af-btn-thoughts" data-af="thoughts">策略思路</button>
               </div>
               <span class="orders-hint" id="console-feed-hint" hidden></span>
             </div>
@@ -740,9 +740,9 @@
               <button type="button" class="filter-btn" data-filter="traded">已成交</button>
               <button type="button" class="filter-btn" data-filter="win">盈利</button>
               <button type="button" class="filter-btn" data-filter="loss">亏损</button>
-              <button type="button" class="filter-btn" data-filter="taker">单边吃单</button>
-              <button type="button" class="filter-btn" data-filter="maker">首仓挂单</button>
-              <button type="button" class="filter-btn" data-filter="flip">双边调仓</button>
+              <button type="button" class="filter-btn" id="filter-btn-taker" data-filter="taker">单边吃单</button>
+              <button type="button" class="filter-btn" id="filter-btn-maker" data-filter="maker">首仓挂单</button>
+              <button type="button" class="filter-btn" id="filter-btn-flip" data-filter="flip">双边调仓</button>
             </div>
             <button type="button" class="filter-today-btn" id="history-today-toggle" aria-pressed="false" title="仅筛选今日 (北京时间 UTC+8) 场次">仅看今日</button>
           </div>
@@ -969,41 +969,37 @@
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-bad">毒流冲击</span>
-              <div class="guide-desc"><strong>toxic</strong>：现货 2~3 秒内突发急剧跳变，系统自动撤回在途被动挂单防被点杀。</div>
+              <div class="guide-desc"><strong>toxic</strong>：现货 2~3 秒内突发急剧跳变，系统自动拦截逆势吃单防接飞刀。</div>
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-muted">尾盘冻结</span>
-              <div class="guide-desc"><strong>tail_freeze</strong>：距离结算不足 15 秒，停止新开仓与补腿，持仓等待到期交割。</div>
+              <div class="guide-desc"><strong>tail_freeze</strong>：距离结算不足 15 秒，停止新开仓与调仓，持仓等待到期交割。</div>
             </div>
           </div>
         </div>
         <div class="guide-section">
-          <h3 class="guide-section-title">二、后缀同步与熔断状态</h3>
+          <h3 class="guide-section-title">二、数据源同步状态</h3>
           <div class="guide-list">
             <div class="guide-item">
               <span class="guide-tag tag-ok">双源同步</span>
-              <div class="guide-desc">实时现货源（Coinbase / Binance）与 Chainlink TWAP 均在线且已对齐稳态基差，估值最精准。</div>
-            </div>
-            <div class="guide-item">
-              <span class="guide-tag tag-bad">风控熔断</span>
-              <div class="guide-desc">触发配置的日度回撤上限或连续亏损冷却期，强制禁止新开第一腿。</div>
+              <div class="guide-desc">实时现货源（Coinbase）与 Chainlink 60s TWAP 均在线且已对齐稳态基差，估值最精准。</div>
             </div>
           </div>
         </div>
         <div class="guide-section">
-          <h3 class="guide-section-title">三、v3.3 节奏控仓与动态权重规则</h3>
+          <h3 class="guide-section-title">三、v3.5 纯 Taker 控仓与终局调仓规则</h3>
           <div class="guide-list">
             <div class="guide-item">
-              <span class="guide-tag tag-ok">权重执行</span>
-              <div class="guide-desc">保留 <strong>Maker 与 Taker 双通道</strong>：盘口宽且现货平稳时加权零费挂单，顺势启动或时间紧迫时加权直接吃单；支持胶着区低价高赔率错杀轻仓入场，并抑制高价过度领先追单。</div>
+              <span class="guide-tag tag-ok">主动吃单</span>
+              <div class="guide-desc">已关闭逆向选择严重的被动挂单，采用 <strong>纯 Taker IOC 吃单</strong>：只在现货确认优势且扣费净边际达标时果断成交，抑制高价低赔率追单。</div>
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-warn">节奏控仓</span>
-              <div class="guide-desc"><strong>前 20 秒</strong>校准基准价 → <strong>早盘（20~120s）</strong>限轻仓 5 股严禁早加仓 → <strong>中盘（120~255s）</strong>解锁控均价质量加仓（不追高、防反转送钱）→ <strong>尾盘 45s</strong>停开新仓、最后 15s 冻结。</div>
+              <div class="guide-desc"><strong>前 20 秒</strong>校准基准价 → <strong>早盘（20~60s）</strong>限轻仓 5 股严禁早加仓 → <strong>中盘（60~270s）</strong>解锁顺势加仓（价格上限 <strong>$0.65</strong>，防下跌摊平）→ <strong>尾盘 30s</strong>停开新仓、最后 15s 冻结。</div>
             </div>
             <div class="guide-item">
-              <span class="guide-tag tag-ok">终局反手</span>
-              <div class="guide-desc">确认反转且对侧具备独立正期望时，按最终结算盈亏反算一次性买入 <strong>5~10 整数股</strong>（受单窗总成本与最多 1 次翻面硬封顶，严防马丁双杀）。</div>
+              <span class="guide-tag tag-ok">终局反转</span>
+              <div class="guide-desc">确认方向反转且对侧具备独立正期望（价格上限 <strong>$0.64</strong>）时，按终局保本模型一次性买入 <strong>5~12 整数股</strong>（单窗最多翻面 1 次且受总成本硬封顶，严防双杀）。</div>
             </div>
           </div>
         </div>
@@ -1030,7 +1026,7 @@
         <div class="bulletin-list bulletin-list-modal" id="decision-bulletin-list">
           <div class="bulletin-empty">
             <div class="bulletin-empty-title">暂无策略研判记录</div>
-            <div class="bulletin-empty-sub">策略引擎每次产生关键研判、开仓、挂单或撤单决策时，将按时间顺序永久追加记录在此</div>
+            <div class="bulletin-empty-sub">策略引擎每次产生关键研判、开仓、加仓或反转调仓决策时，将按时间顺序永久追加记录在此</div>
           </div>
         </div>
       </div>
@@ -1103,6 +1099,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.3.9"></script>
+  <script src="/static/app.js?v=3.5.0"></script>
 </body>
 </html>
