@@ -310,10 +310,12 @@ _FX_CACHE_LOCK = threading.Lock()
 _FX_SYNC_EVENT = threading.Event()
 _FX_SYNC_EVENT.set()
 _FX_DEFAULT_RATE = 6.68
-_FX_VALID_SOURCES = frozenset({"jsdelivr.net", "open.er-api.com", "frankfurter.app"})
+_FX_VALID_SOURCES = frozenset({"yahoo_fx", "frankfurter.app", "jsdelivr.net", "open.er-api.com"})
 _FX_CACHE = {
     "rate": _FX_DEFAULT_RATE,
     "date": "",
+    "market_time": "",
+    "fetched_at": "",
     "source": "default",
     "loaded": False,
     "refreshing": False,
@@ -327,16 +329,38 @@ def _today_bjt_str() -> str:
     return datetime.datetime.now(tz).strftime("%Y-%m-%d")
 
 
+def _now_bjt_hms() -> str:
+    tz = datetime.timezone(datetime.timedelta(hours=8))
+    return datetime.datetime.now(tz).strftime("%H:%M:%S")
+
+
+def _unpack_fx_fetch(res) -> tuple:
+    """Support both 3-tuple (rate, src, market_time) and legacy 2-tuple (rate, src) mocks."""
+    if not isinstance(res, tuple):
+        return None, None, ""
+    if len(res) >= 3:
+        return res[0], res[1], str(res[2] or "")
+    if len(res) == 2:
+        return res[0], res[1], ""
+    return None, None, ""
+
+
 def _fetch_usd_cny_from_web(timeout: float = 2.5) -> tuple:
-    """Fetch live USD->CNY spot rate from fast free no-key public endpoints."""
+    """Fetch USD->CNY rate: prefers real-time intraday Yahoo FX (CNY=X), falls back to daily references.
+
+    Returns (rate, source_name, market_time_str_bjt).
+    """
+    bjt = datetime.timezone(datetime.timedelta(hours=8))
     endpoints = (
+        ("yahoo_fx", "https://query1.finance.yahoo.com/v8/finance/chart/CNY=X?interval=1m&range=1d"),
+        ("frankfurter.app", "https://api.frankfurter.app/latest?from=USD&to=CNY"),
         ("jsdelivr.net", "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json"),
         ("open.er-api.com", "https://open.er-api.com/v6/latest/USD"),
-        ("frankfurter.app", "https://api.frankfurter.app/latest?from=USD&to=CNY"),
     )
     for src_name, url in endpoints:
         try:
-            req = UrlRequest(url, headers={"User-Agent": "PM-Quant/3.5", "Accept": "application/json"})
+            ua = "Mozilla/5.0" if src_name == "yahoo_fx" else "PM-Quant/3.5"
+            req = UrlRequest(url, headers={"User-Agent": ua, "Accept": "application/json"})
             with url_open(req, timeout=timeout) as resp:
                 if getattr(resp, "status", 200) != 200:
                     continue
@@ -344,19 +368,38 @@ def _fetch_usd_cny_from_web(timeout: float = 2.5) -> tuple:
             if not isinstance(data, dict):
                 continue
             raw_cny = None
-            if isinstance(data.get("usd"), dict):
+            mkt_time = ""
+            if src_name == "yahoo_fx":
+                res_list = ((data.get("chart") or {}).get("result")) or []
+                meta = (res_list[0].get("meta") or {}) if res_list and isinstance(res_list[0], dict) else {}
+                raw_cny = meta.get("regularMarketPrice")
+                ts = meta.get("regularMarketTime")
+                if ts:
+                    try:
+                        mkt_time = datetime.datetime.fromtimestamp(float(ts), bjt).strftime("%m/%d %H:%M")
+                    except Exception:
+                        mkt_time = ""
+            elif isinstance(data.get("usd"), dict):
                 raw_cny = data["usd"].get("cny")
+                mkt_time = str(data.get("date") or "")
             elif isinstance(data.get("rates"), dict):
                 raw_cny = data["rates"].get("CNY")
+                if data.get("date"):
+                    mkt_time = str(data.get("date"))
+                elif data.get("time_last_update_unix"):
+                    try:
+                        mkt_time = datetime.datetime.fromtimestamp(float(data["time_last_update_unix"]), bjt).strftime("%m/%d %H:%M")
+                    except Exception:
+                        mkt_time = ""
             val = float(raw_cny) if raw_cny is not None else 0.0
             if math.isfinite(val) and 5.0 <= val <= 10.0:
-                return round(val, 4), src_name
+                return round(val, 4), src_name, mkt_time
         except Exception:
             continue
-    return None, None
+    return None, None, ""
 
 
-def _persist_fx_cache(rate: float, date_str: str, src: str, cache_file: Path = None) -> None:
+def _persist_fx_cache(rate: float, date_str: str, src: str, cache_file: Path = None, market_time: str = "", fetched_at: str = "") -> None:
     if src not in _FX_VALID_SOURCES:
         return
     target = cache_file or _FX_CACHE_FILE
@@ -364,7 +407,16 @@ def _persist_fx_cache(rate: float, date_str: str, src: str, cache_file: Path = N
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".json.tmp")
         tmp.write_text(
-            json.dumps({"rate": rate, "date": date_str, "source": src}, ensure_ascii=False),
+            json.dumps(
+                {
+                    "rate": rate,
+                    "date": date_str,
+                    "source": src,
+                    "market_time": market_time,
+                    "fetched_at": fetched_at,
+                },
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
         os.replace(tmp, target)
@@ -377,7 +429,10 @@ def _fx_snapshot_locked(today: str) -> dict:
     return {
         "rate": _FX_CACHE["rate"],
         "date": _FX_CACHE["date"] if is_valid and _FX_CACHE["date"] else today,
+        "market_time": str(_FX_CACHE.get("market_time") or "") if is_valid else "",
+        "fetched_at": str(_FX_CACHE.get("fetched_at") or "") if is_valid else "",
         "source": _FX_CACHE["source"],
+        "is_realtime_source": (_FX_CACHE["source"] == "yahoo_fx"),
         "synced_today": (is_valid and _FX_CACHE["date"] == today),
     }
 
@@ -388,8 +443,8 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
     - Default (`force_refresh=False`): cached per Beijing calendar day (cold start syncs once,
       warm cross-day cache refreshes in background).
     - Live refresh (`force_refresh=True`, e.g. `/api/fx?refresh=1` on currency toggle):
-      fetches latest spot rate synchronously with a 30s anti-burst throttle so switching
-      currency reflects real-time FX without hammering free upstream endpoints.
+      fetches latest intraday quote synchronously (Yahoo CNY=X primary) and coalesces
+      concurrent in-flight requests via `_FX_SYNC_EVENT`.
     """
     today = _today_bjt_str()
     cache_file = _FX_CACHE_FILE
@@ -406,10 +461,14 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
                     s_rate = float(saved.get("rate", 0.0) or 0.0)
                     s_date = str(saved.get("date") or "")
                     s_src = str(saved.get("source") or "")
+                    s_mt = str(saved.get("market_time") or "")
+                    s_fa = str(saved.get("fetched_at") or "")
                     if math.isfinite(s_rate) and 5.0 <= s_rate <= 10.0 and s_src in _FX_VALID_SOURCES:
                         _FX_CACHE["rate"] = round(s_rate, 4)
                         _FX_CACHE["date"] = s_date
                         _FX_CACHE["source"] = s_src
+                        _FX_CACHE["market_time"] = s_mt
+                        _FX_CACHE["fetched_at"] = s_fa
                 except Exception:
                     pass
         has_real = _FX_CACHE["source"] in _FX_VALID_SOURCES
@@ -431,14 +490,17 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
 
     if need_sync_fetch:
         try:
-            rate, src = _fetch_usd_cny_from_web(timeout=2.5)
+            rate, src, mkt_time = _unpack_fx_fetch(_fetch_usd_cny_from_web(timeout=2.5))
+            fa = _now_bjt_hms()
             if rate is not None and src in _FX_VALID_SOURCES:
-                _persist_fx_cache(rate, today, src, cache_file=cache_file)
+                _persist_fx_cache(rate, today, src, cache_file=cache_file, market_time=mkt_time, fetched_at=fa)
             with _FX_CACHE_LOCK:
                 if rate is not None and src in _FX_VALID_SOURCES:
                     _FX_CACHE["rate"] = rate
                     _FX_CACHE["date"] = today
                     _FX_CACHE["source"] = src
+                    _FX_CACHE["market_time"] = mkt_time
+                    _FX_CACHE["fetched_at"] = fa
                 _FX_CACHE["refreshing"] = False
                 return _fx_snapshot_locked(today)
         finally:
@@ -454,14 +516,17 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
     if need_async_fetch:
         def _bg_fx(target_file: Path, target_day: str):
             try:
-                rate, src = _fetch_usd_cny_from_web(timeout=3.5)
+                rate, src, mkt_time = _unpack_fx_fetch(_fetch_usd_cny_from_web(timeout=3.5))
+                fa = _now_bjt_hms()
                 if rate is not None and src in _FX_VALID_SOURCES:
-                    _persist_fx_cache(rate, target_day, src, cache_file=target_file)
+                    _persist_fx_cache(rate, target_day, src, cache_file=target_file, market_time=mkt_time, fetched_at=fa)
                 with _FX_CACHE_LOCK:
                     if rate is not None and src in _FX_VALID_SOURCES:
                         _FX_CACHE["rate"] = rate
                         _FX_CACHE["date"] = target_day
                         _FX_CACHE["source"] = src
+                        _FX_CACHE["market_time"] = mkt_time
+                        _FX_CACHE["fetched_at"] = fa
             finally:
                 with _FX_CACHE_LOCK:
                     _FX_CACHE["refreshing"] = False

@@ -493,6 +493,19 @@ class TestInvestorDashboard(unittest.TestCase):
                 self.assertAlmostEqual(after["rate"], 6.6750, places=4)
                 self.assertTrue(after["synced_today"])
                 self.assertEqual(len(calls), 2)
+
+                # 5. force_refresh=True（用户手动切换币种 /api/fx?refresh=1）立即拉取最新盘口汇率与行情时间
+                def fake_realtime_fetch(timeout=2.5):
+                    calls.append(1)
+                    return 6.6541, "yahoo_fx", "11/28 11:30"
+
+                with patch.object(ws, "_fetch_usd_cny_from_web", side_effect=fake_realtime_fetch):
+                    live_fx = ws._get_usd_cny_fx(force_refresh=True)
+                    self.assertAlmostEqual(live_fx["rate"], 6.6541, places=4)
+                    self.assertEqual(live_fx["source"], "yahoo_fx")
+                    self.assertEqual(live_fx["market_time"], "11/28 11:30")
+                    self.assertTrue(live_fx["is_realtime_source"])
+                    self.assertEqual(len(calls), 3)
         finally:
             ws._FX_SYNC_EVENT.set()
             with ws._FX_CACHE_LOCK:

@@ -310,7 +310,22 @@ function fmtMoney(v, signed = false) {
   return `${sym}0.00`;
 }
 
-const VALID_FX_SOURCES = new Set(["jsdelivr.net", "open.er-api.com", "frankfurter.app"]);
+const VALID_FX_SOURCES = new Set(["yahoo_fx", "frankfurter.app", "jsdelivr.net", "open.er-api.com"]);
+let _fxToggleSeq = 0;
+
+function formatFxSourceMeta(fx) {
+  const srcMap = {
+    yahoo_fx: "Yahoo 实时",
+    "frankfurter.app": "ECB 参考",
+    "jsdelivr.net": "日更参考",
+    "open.er-api.com": "日更参考",
+  };
+  const label = srcMap[fx?.source] || "";
+  const mt = String(fx?.market_time || fx?.date || "").trim();
+  if (label && mt) return `${label} ${mt}`;
+  if (label) return label;
+  return mt || "实时同步";
+}
 
 function updateCurrencyToggleUI() {
   const btn = $("currency-toggle-btn");
@@ -320,9 +335,8 @@ function updateCurrencyToggleUI() {
     sp.classList.toggle("is-active", sp.dataset.curr === displayCurrency);
   });
   const rTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
-  const srcTxt = VALID_FX_SOURCES.has(fxUsdCny.source) ? ` · ${fxUsdCny.source}` : "";
-  const dTxt = fxUsdCny.date ? `（${fxUsdCny.date}${srcTxt}，切换实时同步）` : "（切换实时同步）";
-  btn.title = `点击切换美元 / 人民币显示 · 当前汇率 1 USD = ${rTxt} CNY ${dTxt}`;
+  const metaTxt = formatFxSourceMeta(fxUsdCny);
+  btn.title = `点击切换美元 / 人民币显示 · 1 USD = ¥${rTxt}（${metaTxt}）`;
 }
 
 function initCurrency() {
@@ -341,6 +355,8 @@ function initCurrency() {
         fxUsdCny = {
           rate: r,
           date: String(parsed.date || ""),
+          market_time: String(parsed.market_time || ""),
+          fetched_at: String(parsed.fetched_at || ""),
           source: src,
         };
       } else {
@@ -372,6 +388,8 @@ async function syncDailyFxRate(force = false) {
       fxUsdCny = {
         rate: r,
         date: String(data.date || (data.synced_today ? today : "")),
+        market_time: String(data.market_time || ""),
+        fetched_at: String(data.fetched_at || ""),
         source: isTrusted ? src : "default",
       };
       if (isTrusted) {
@@ -523,6 +541,7 @@ function refreshVisibleMoneyOnly() {
 }
 
 async function toggleCurrency() {
+  const mySeq = ++_fxToggleSeq;
   displayCurrency = displayCurrency === "CNY" ? "USD" : "CNY";
   try {
     localStorage.setItem("pm_quant_currency", displayCurrency);
@@ -536,13 +555,13 @@ async function toggleCurrency() {
     return;
   }
 
-  // 每次切换都实时向后端拉取最新汇率并刷新金额
+  // 每次切到人民币都实时向后端拉取最新盘口汇率，并用序号防止连点竞态
   await syncDailyFxRate(true);
-  if (displayCurrency === "CNY") {
-    refreshVisibleMoneyOnly();
-    const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
-    showToast(`已切换人民币显示（最新汇率 1 USD = ¥${rateTxt}）`, "brand");
-  }
+  if (mySeq !== _fxToggleSeq || displayCurrency !== "CNY") return;
+  refreshVisibleMoneyOnly();
+  const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
+  const metaTxt = formatFxSourceMeta(fxUsdCny);
+  showToast(`已切换人民币显示（1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand");
 }
 
 function fmtPct(v, signed = true) {
