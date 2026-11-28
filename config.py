@@ -109,7 +109,7 @@ PARAMS = {
     "PYRAMID_MIN_PROB": 0.54,         # 己侧概率保持健康（防反转低价送钱）
     "PYRAMID_MAX_PROB_DROP": 0.06,    # 相对首仓开仓 P* 下跌不得超 6%，防止反转下跌途中摊平送钱
     "PYRAMID_MIN_PRICE": 0.20,
-    "PYRAMID_MAX_PRICE": 0.74,        # 与 ENTRY_MAX_PRICE 对齐，允许高胜率趋势段顺势加仓
+    "PYRAMID_MAX_PRICE": 0.65,        # v3.5: 3日伦敦实测 >$0.65 加仓19笔实亏-$12.25(0.66-0.68亏-$12.37, 0.69-0.74仅+$0.12)，锁定加仓上限$0.65保赔率压回撤
     "PYRAMID_MAX_ABOVE_AVG": 0.15,    # 允许合理顺势加仓（防极端追高但不误杀趋势确认加仓）
     "PYRAMID_MAX_SPREAD": 0.08,
     "PYRAMID_MIN_MAKER_EDGE": 0.06,
