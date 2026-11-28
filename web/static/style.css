@@ -869,7 +869,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Frosted Glass Dual-Tone Currency Switch (USD Ice-Blue vs CNY Warm-Amber, matching dashboard glass aesthetic) */
+/* Clean Minimal Currency Switch */
 .currency-toggle-btn {
   position: relative;
   display: inline-grid;
@@ -879,31 +879,22 @@ body {
   min-width: 148px;
   padding: 3px;
   border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(241, 245, 249, 0.82);
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  border: none;
+  background: #f1f5f9;
   cursor: pointer;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.01em;
-  color: var(--muted);
-  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
+  color: #64748b;
+  transition: background-color 0.18s ease;
   flex-shrink: 0;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 
 .currency-toggle-btn:hover {
-  border-color: rgba(148, 163, 184, 0.42);
-}
-
-.currency-toggle-btn:active .curr-thumb {
-  transform: scale(0.97);
-}
-
-.currency-toggle-btn[data-active="CNY"]:active .curr-thumb {
-  transform: translateX(100%) scale(0.97);
+  background: #e2e8f0;
 }
 
 .currency-toggle-btn .curr-thumb {
@@ -913,25 +904,15 @@ body {
   width: calc(50% - 3px);
   height: calc(100% - 6px);
   border-radius: 7.5px;
-  background: linear-gradient(180deg, rgba(239, 246, 255, 0.98) 0%, rgba(219, 234, 254, 0.86) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    inset 0 0 0 1px rgba(37, 99, 235, 0.26),
-    0 2px 6px -1px rgba(37, 99, 235, 0.16),
-    0 1px 2px rgba(15, 23, 42, 0.05);
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.24s ease, box-shadow 0.24s ease;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
   z-index: 0;
 }
 
 .currency-toggle-btn[data-active="CNY"] .curr-thumb {
   transform: translateX(100%);
-  background: linear-gradient(180deg, rgba(255, 251, 235, 0.98) 0%, rgba(254, 243, 199, 0.88) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    inset 0 0 0 1px rgba(217, 119, 6, 0.28),
-    0 2px 6px -1px rgba(217, 119, 6, 0.16),
-    0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .currency-toggle-btn .curr-opt {
@@ -948,41 +929,28 @@ body {
   line-height: 1;
   white-space: nowrap;
   color: #64748b;
-  transition: color 0.22s ease;
+  transition: color 0.18s ease;
 }
 
 .currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
-  color: #1d4ed8;
+  color: #2563eb;
 }
 
 .currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
-  color: #b45309;
+  color: #d97706;
 }
 
 [data-theme="dark"] .currency-toggle-btn {
-  background: rgba(15, 23, 42, 0.66);
-  border-color: rgba(148, 163, 184, 0.18);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 [data-theme="dark"] .currency-toggle-btn:hover {
-  border-color: rgba(148, 163, 184, 0.30);
+  background: rgba(255, 255, 255, 0.09);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-thumb {
-  background: linear-gradient(180deg, rgba(37, 99, 235, 0.28) 0%, rgba(30, 64, 175, 0.22) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(191, 219, 254, 0.18),
-    inset 0 0 0 1px rgba(96, 165, 250, 0.36),
-    0 2px 8px rgba(0, 0, 0, 0.35);
-}
-
-[data-theme="dark"] .currency-toggle-btn[data-active="CNY"] .curr-thumb {
-  background: linear-gradient(180deg, rgba(217, 119, 6, 0.28) 0%, rgba(180, 83, 9, 0.22) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(254, 243, 199, 0.18),
-    inset 0 0 0 1px rgba(251, 191, 36, 0.38),
-    0 2px 8px rgba(0, 0, 0, 0.35);
+  background: #1e293b;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-opt {
@@ -990,11 +958,11 @@ body {
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
-  color: #93c5fd;
+  color: #60a5fa;
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
-  color: #fcd34d;
+  color: #fbbf24;
 }
 
 /* ==========================================================================
@@ -4023,17 +3991,16 @@ html, body {
   flex-shrink: 0;
 }
 
-/* Clean Frosted-White Neutral Range Switch (calm chart control, harmonious with light terminal cards) */
+/* Clean Minimal Range Switch */
 .curve-range-toggle {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   height: 30px;
-  padding: 2.5px;
-  background: rgba(241, 245, 249, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 3px;
+  background: #f1f5f9;
+  border: none;
   border-radius: 9px;
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
   flex-shrink: 0;
 }
 
@@ -4042,9 +4009,9 @@ html, body {
   align-items: center;
   justify-content: center;
   height: 100%;
-  border: 1px solid transparent;
+  border: none;
   background: transparent;
-  color: var(--muted);
+  color: #64748b;
   font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 600;
@@ -4053,40 +4020,35 @@ html, body {
   cursor: pointer;
   line-height: 1;
   white-space: nowrap;
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
 
 .curve-range-btn:hover {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.55);
+  color: #0f172a;
 }
 
 .curve-range-btn.active {
-  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-  border-color: rgba(15, 23, 42, 0.08);
-  color: var(--ink);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 3px rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 [data-theme="dark"] .curve-range-toggle {
-  background: rgba(15, 23, 42, 0.62);
-  border-color: rgba(148, 163, 184, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="dark"] .curve-range-btn {
+  color: #94a3b8;
 }
 
 [data-theme="dark"] .curve-range-btn:hover {
-  background: rgba(30, 41, 59, 0.65);
-  color: #e2e8f0;
+  color: #f8fafc;
 }
 
 [data-theme="dark"] .curve-range-btn.active {
-  background: linear-gradient(180deg, rgba(51, 65, 85, 0.95) 0%, rgba(30, 41, 59, 0.95) 100%);
-  border-color: rgba(148, 163, 184, 0.24);
+  background: #1e293b;
   color: #f8fafc;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 1px 4px rgba(0, 0, 0, 0.30);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 /* Row 3: Clean Lower Grid (Left 55%: Clickable Table | Right 45%: Pure Typography Matrix) */
