@@ -20,6 +20,7 @@ import platform
 import mimetypes
 import threading
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -310,7 +311,8 @@ _FX_CACHE_LOCK = threading.Lock()
 _FX_SYNC_EVENT = threading.Event()
 _FX_SYNC_EVENT.set()
 _FX_DEFAULT_RATE = 6.68
-_FX_VALID_SOURCES = frozenset({"yahoo_fx", "frankfurter.app", "jsdelivr.net", "open.er-api.com"})
+_FX_VALID_SOURCES = frozenset({"yahoo_fx", "coinbase_fx", "hexarate", "frankfurter.app", "jsdelivr.net", "open.er-api.com"})
+_FX_REALTIME_SOURCES = frozenset({"yahoo_fx", "coinbase_fx", "hexarate"})
 _FX_CACHE = {
     "rate": _FX_DEFAULT_RATE,
     "date": "",
@@ -345,57 +347,78 @@ def _unpack_fx_fetch(res) -> tuple:
     return None, None, ""
 
 
-def _fetch_usd_cny_from_web(timeout: float = 2.5) -> tuple:
-    """Fetch USD->CNY rate: prefers real-time intraday Yahoo FX (CNY=X), falls back to daily references.
-
-    Returns (rate, source_name, market_time_str_bjt).
-    """
+def _fetch_single_fx_source(src_name: str, url: str, timeout: float = 2.2) -> tuple:
     bjt = datetime.timezone(datetime.timedelta(hours=8))
+    try:
+        ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" if src_name == "yahoo_fx" else "PM-Quant/3.5"
+        req = UrlRequest(url, headers={"User-Agent": ua, "Accept": "application/json"})
+        with url_open(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None, None, ""
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if not isinstance(data, dict):
+            return None, None, ""
+        raw_cny = None
+        mkt_time = ""
+        if src_name == "yahoo_fx":
+            res_list = ((data.get("chart") or {}).get("result")) or []
+            meta = (res_list[0].get("meta") or {}) if res_list and isinstance(res_list[0], dict) else {}
+            raw_cny = meta.get("regularMarketPrice")
+            ts = meta.get("regularMarketTime")
+            if ts:
+                try:
+                    mkt_time = datetime.datetime.fromtimestamp(float(ts), bjt).strftime("%m/%d %H:%M")
+                except Exception:
+                    mkt_time = ""
+        elif src_name == "coinbase_fx":
+            raw_cny = ((data.get("data") or {}).get("rates") or {}).get("CNY")
+            mkt_time = datetime.datetime.now(bjt).strftime("%m/%d %H:%M")
+        elif src_name == "hexarate":
+            d_obj = data.get("data") or {}
+            raw_cny = d_obj.get("mid")
+            ts_str = str(d_obj.get("timestamp") or "")
+            if ts_str:
+                try:
+                    dt_utc = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    mkt_time = dt_utc.astimezone(bjt).strftime("%m/%d %H:%M")
+                except Exception:
+                    mkt_time = ts_str[:10]
+        elif isinstance(data.get("rates"), dict):
+            raw_cny = data["rates"].get("CNY")
+            mkt_time = str(data.get("date") or "")
+        val = float(raw_cny) if raw_cny is not None else 0.0
+        if math.isfinite(val) and 5.0 <= val <= 10.0:
+            return round(val, 4), src_name, mkt_time
+    except Exception:
+        pass
+    return None, None, ""
+
+
+def _fetch_usd_cny_from_web(timeout: float = 2.2) -> tuple:
+    """Concurrently query real-time FX feeds (total latency <= timeout) and pick highest-priority valid quote.
+
+    Priority: yahoo_fx (CNY=X) > hexarate (mid) > coinbase_fx (cloud-friendly live spot) > frankfurter.app (ECB).
+    Concurrency guarantees a single rate-limited/blocked source (e.g. Yahoo 429 on VPS IPs) never stalls the request.
+    """
     endpoints = (
         ("yahoo_fx", "https://query1.finance.yahoo.com/v8/finance/chart/CNY=X?interval=1m&range=1d"),
+        ("hexarate", "https://hexarate.paikama.co/api/rates/latest/USD?target=CNY"),
+        ("coinbase_fx", "https://api.coinbase.com/v2/exchange-rates?currency=USD"),
         ("frankfurter.app", "https://api.frankfurter.app/latest?from=USD&to=CNY"),
-        ("jsdelivr.net", "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json"),
-        ("open.er-api.com", "https://open.er-api.com/v6/latest/USD"),
     )
-    for src_name, url in endpoints:
-        try:
-            ua = "Mozilla/5.0" if src_name == "yahoo_fx" else "PM-Quant/3.5"
-            req = UrlRequest(url, headers={"User-Agent": ua, "Accept": "application/json"})
-            with url_open(req, timeout=timeout) as resp:
-                if getattr(resp, "status", 200) != 200:
-                    continue
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            if not isinstance(data, dict):
+    results = {}
+    with ThreadPoolExecutor(max_workers=len(endpoints), thread_name_prefix="fx_fetch") as pool:
+        futs = [(name, pool.submit(_fetch_single_fx_source, name, url, timeout)) for name, url in endpoints]
+        for name, fut in futs:
+            try:
+                rate, src, mt = fut.result(timeout=timeout + 0.5)
+                if rate is not None and src in _FX_VALID_SOURCES:
+                    results[name] = (rate, src, mt)
+            except Exception:
                 continue
-            raw_cny = None
-            mkt_time = ""
-            if src_name == "yahoo_fx":
-                res_list = ((data.get("chart") or {}).get("result")) or []
-                meta = (res_list[0].get("meta") or {}) if res_list and isinstance(res_list[0], dict) else {}
-                raw_cny = meta.get("regularMarketPrice")
-                ts = meta.get("regularMarketTime")
-                if ts:
-                    try:
-                        mkt_time = datetime.datetime.fromtimestamp(float(ts), bjt).strftime("%m/%d %H:%M")
-                    except Exception:
-                        mkt_time = ""
-            elif isinstance(data.get("usd"), dict):
-                raw_cny = data["usd"].get("cny")
-                mkt_time = str(data.get("date") or "")
-            elif isinstance(data.get("rates"), dict):
-                raw_cny = data["rates"].get("CNY")
-                if data.get("date"):
-                    mkt_time = str(data.get("date"))
-                elif data.get("time_last_update_unix"):
-                    try:
-                        mkt_time = datetime.datetime.fromtimestamp(float(data["time_last_update_unix"]), bjt).strftime("%m/%d %H:%M")
-                    except Exception:
-                        mkt_time = ""
-            val = float(raw_cny) if raw_cny is not None else 0.0
-            if math.isfinite(val) and 5.0 <= val <= 10.0:
-                return round(val, 4), src_name, mkt_time
-        except Exception:
-            continue
+    for name, _ in endpoints:
+        if name in results:
+            return results[name]
     return None, None, ""
 
 
@@ -432,7 +455,7 @@ def _fx_snapshot_locked(today: str) -> dict:
         "market_time": str(_FX_CACHE.get("market_time") or "") if is_valid else "",
         "fetched_at": str(_FX_CACHE.get("fetched_at") or "") if is_valid else "",
         "source": _FX_CACHE["source"],
-        "is_realtime_source": (_FX_CACHE["source"] == "yahoo_fx"),
+        "is_realtime_source": (_FX_CACHE["source"] in _FX_REALTIME_SOURCES),
         "synced_today": (is_valid and _FX_CACHE["date"] == today),
     }
 

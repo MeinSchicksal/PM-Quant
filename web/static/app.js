@@ -223,21 +223,29 @@ function syncHistoryFilterButtons(hist) {
 // ============================================================================
 // TOAST NOTIFICATION SYSTEM
 // ============================================================================
-function showToast(message, tone = "brand") {
+function showToast(message, tone = "brand", replaceKey = "") {
   const container = $("toast-container");
   if (!container) return;
+  if (replaceKey) {
+    container.querySelectorAll(`.toast-item[data-toast-key="${replaceKey}"]`).forEach((el) => el.remove());
+  }
+  // Cap visible toasts to 2 so rapid notifications never stack into a wall
+  while (container.children.length >= 2) {
+    container.firstElementChild.remove();
+  }
   const item = document.createElement("div");
   item.className = "toast-item";
+  if (replaceKey) item.dataset.toastKey = replaceKey;
   const dotColor =
     tone === "up" ? "var(--up)" : tone === "down" ? "var(--down)" : "var(--accent)";
-  item.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${dotColor};display:inline-block"></span><span>${escapeHtml(message)}</span>`;
+  item.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${dotColor};display:inline-block;flex-shrink:0"></span><span>${escapeHtml(message)}</span>`;
   container.appendChild(item);
   setTimeout(() => {
     item.style.transition = "opacity 0.2s ease, transform 0.2s ease";
     item.style.opacity = "0";
-    item.style.transform = "translateY(6px)";
+    item.style.transform = "translateY(-6px)";
     setTimeout(() => item.remove(), 220);
-  }, 2100);
+  }, 2200);
 }
 
 // ============================================================================
@@ -310,12 +318,15 @@ function fmtMoney(v, signed = false) {
   return `${sym}0.00`;
 }
 
-const VALID_FX_SOURCES = new Set(["yahoo_fx", "frankfurter.app", "jsdelivr.net", "open.er-api.com"]);
+const VALID_FX_SOURCES = new Set(["yahoo_fx", "hexarate", "coinbase_fx", "frankfurter.app", "jsdelivr.net", "open.er-api.com"]);
+const REALTIME_FX_SOURCES = new Set(["yahoo_fx", "hexarate", "coinbase_fx"]);
 let _fxToggleSeq = 0;
 
 function formatFxSourceMeta(fx) {
   const srcMap = {
     yahoo_fx: "Yahoo 实时",
+    hexarate: "HexaRate 实时",
+    coinbase_fx: "Coinbase 实时",
     "frankfurter.app": "ECB 参考",
     "jsdelivr.net": "日更参考",
     "open.er-api.com": "日更参考",
@@ -371,13 +382,15 @@ function initCurrency() {
 
 async function syncDailyFxRate(force = false) {
   const today = getTodayBjtDate();
-  if (!force && fxUsdCny.date === today && VALID_FX_SOURCES.has(fxUsdCny.source)) {
+  const hasFreshRealtime = fxUsdCny.date === today && REALTIME_FX_SOURCES.has(fxUsdCny.source);
+  if (!force && hasFreshRealtime) {
     updateCurrencyToggleUI();
     return false;
   }
   try {
-    const url = force ? "/api/fx?refresh=1" : "/api/fx";
-    const resp = await fetchWithTimeout(url, { cache: "no-store" }, 5000);
+    const needForceRefresh = force || !REALTIME_FX_SOURCES.has(fxUsdCny.source);
+    const url = needForceRefresh ? `/api/fx?refresh=1&_t=${Date.now()}` : `/api/fx?_t=${Date.now()}`;
+    const resp = await fetchWithTimeout(url, { cache: "no-store" }, 6500);
     if (!resp.ok) return false;
     const data = await resp.json();
     const r = Number(data?.rate || 0);
@@ -550,7 +563,7 @@ async function toggleCurrency() {
   refreshVisibleMoneyOnly();
 
   if (displayCurrency === "USD") {
-    showToast("已切换美元 ($ USD) 显示", "brand");
+    showToast("已切换美元 ($ USD) 显示", "brand", "currency");
     syncDailyFxRate(true);
     return;
   }
@@ -561,7 +574,7 @@ async function toggleCurrency() {
   refreshVisibleMoneyOnly();
   const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
   const metaTxt = formatFxSourceMeta(fxUsdCny);
-  showToast(`已切换人民币显示（1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand");
+  showToast(`已切换人民币显示（1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand", "currency");
 }
 
 function fmtPct(v, signed = true) {
