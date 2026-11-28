@@ -1259,9 +1259,15 @@ function updateOverview(live, hist) {
     const days = Math.floor(s / 86400);
     const hrs = Math.floor((s % 86400) / 3600);
     const mins = Math.floor((s % 3600) / 60);
-    if (days > 0) return `${days}d ${String(hrs).padStart(2, "0")}h`;
-    if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, "0")}m`;
-    return `${Math.max(1, mins)}m`;
+    if (days > 0) {
+      if (hrs > 0) return `${days}天 ${hrs}小时`;
+      if (mins > 0) return `${days}天 ${mins}分`;
+      return `${days}天`;
+    }
+    if (hrs > 0) {
+      return mins > 0 ? `${hrs}小时 ${mins}分` : `${hrs}小时`;
+    }
+    return `${Math.max(1, mins)}分钟`;
   };
   const fmtStartBjt = (ts) => {
     if (!ts) return "始于 --";

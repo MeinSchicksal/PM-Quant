@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.5.1">
+  <link rel="stylesheet" href="/static/style.css?v=3.5.2">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -220,8 +220,8 @@
             <h2>累计净收益</h2>
             <button id="currency-toggle-btn" class="currency-toggle-btn" type="button" data-active="USD" aria-label="切换美元或人民币显示" title="点击切换美元 / 人民币显示（汇率每日自动同步一次）">
               <span class="curr-thumb" aria-hidden="true"></span>
-              <span class="curr-opt is-active" data-curr="USD"><i class="curr-sym">$</i>USD</span>
-              <span class="curr-opt" data-curr="CNY"><i class="curr-sym">¥</i>CNY</span>
+              <span class="curr-opt is-active" data-curr="USD"><i class="curr-sym">$</i><span class="curr-code">USD</span></span>
+              <span class="curr-opt" data-curr="CNY"><i class="curr-sym">¥</i><span class="curr-code">CNY</span></span>
             </button>
           </div>
 
@@ -288,10 +288,16 @@
             <div class="curve-title-row">
               <h2>净值增长轨迹</h2>
               <div class="curve-meta-pill" id="cs-runtime-wrap" title="实验启动时间与累计运行时长">
-                <span class="cm-dot" aria-hidden="true"></span>
-                <span>已运行 <strong id="pace-elapsed">--</strong></span>
-                <span class="cm-sep" aria-hidden="true">·</span>
-                <span><strong id="kpi-quality-samples">0</strong> 场结算</span>
+                <span class="cm-item cm-runtime">
+                  <span class="cm-dot" aria-hidden="true"></span>
+                  <span class="cm-label">已运行</span>
+                  <strong class="cm-val" id="pace-elapsed">--</strong>
+                </span>
+                <span class="cm-sep" aria-hidden="true"></span>
+                <span class="cm-item cm-samples">
+                  <strong class="cm-val" id="kpi-quality-samples">0</strong>
+                  <span class="cm-label">场结算</span>
+                </span>
               </div>
               <div class="curve-hover-bar" id="equity-tooltip" hidden aria-live="polite"></div>
               <span id="pace-start-at" hidden>始于 --</span>
@@ -1105,6 +1111,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.5.1"></script>
+  <script src="/static/app.js?v=3.5.2"></script>
 </body>
 </html>
