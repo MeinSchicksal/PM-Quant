@@ -522,27 +522,26 @@ function refreshVisibleMoneyOnly() {
   }
 }
 
-function toggleCurrency() {
+async function toggleCurrency() {
   displayCurrency = displayCurrency === "CNY" ? "USD" : "CNY";
   try {
     localStorage.setItem("pm_quant_currency", displayCurrency);
   } catch (_) {}
   updateCurrencyToggleUI();
   refreshVisibleMoneyOnly();
-  const prevRateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
-  showToast(
-    displayCurrency === "CNY"
-      ? `已切换人民币显示（当前 1 USD = ¥${prevRateTxt}，正在同步实时汇率...）`
-      : "已切换回美元 ($ USD) 显示",
-    "brand"
-  );
-  // 切换币种时立即实时同步最新汇率（后端 30s 防刷节流）
-  syncDailyFxRate(true).then((changed) => {
-    if (changed && displayCurrency === "CNY") {
-      const nextRateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
-      showToast(`实时汇率已更新：1 USD = ¥${nextRateTxt}`, "up");
-    }
-  });
+
+  if (displayCurrency === "USD") {
+    showToast("已切换美元 ($ USD) 显示", "brand");
+    return;
+  }
+
+  // 切到人民币时同步最新汇率后，直接播报最终实时汇率（不再停留在“正在同步...”）
+  await syncDailyFxRate(true);
+  if (displayCurrency === "CNY") {
+    refreshVisibleMoneyOnly();
+    const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
+    showToast(`已切换人民币显示（1 USD = ¥${rateTxt}）`, "brand");
+  }
 }
 
 function fmtPct(v, signed = true) {
