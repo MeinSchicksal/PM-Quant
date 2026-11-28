@@ -310,7 +310,7 @@ _FX_CACHE_LOCK = threading.Lock()
 _FX_SYNC_EVENT = threading.Event()
 _FX_SYNC_EVENT.set()
 _FX_DEFAULT_RATE = 6.68
-_FX_VALID_SOURCES = frozenset({"open.er-api.com", "frankfurter.app"})
+_FX_VALID_SOURCES = frozenset({"jsdelivr.net", "open.er-api.com", "frankfurter.app"})
 _FX_CACHE = {
     "rate": _FX_DEFAULT_RATE,
     "date": "",
@@ -328,20 +328,26 @@ def _today_bjt_str() -> str:
 
 
 def _fetch_usd_cny_from_web(timeout: float = 2.5) -> tuple:
-    """Fetch live USD->CNY spot rate from free no-key public endpoints (called at most once/day)."""
+    """Fetch live USD->CNY spot rate from fast free no-key public endpoints."""
     endpoints = (
+        ("jsdelivr.net", "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json"),
         ("open.er-api.com", "https://open.er-api.com/v6/latest/USD"),
         ("frankfurter.app", "https://api.frankfurter.app/latest?from=USD&to=CNY"),
     )
     for src_name, url in endpoints:
         try:
-            req = UrlRequest(url, headers={"User-Agent": "PM-Quant/3.4", "Accept": "application/json"})
+            req = UrlRequest(url, headers={"User-Agent": "PM-Quant/3.5", "Accept": "application/json"})
             with url_open(req, timeout=timeout) as resp:
                 if getattr(resp, "status", 200) != 200:
                     continue
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            rates = data.get("rates") if isinstance(data, dict) else None
-            raw_cny = rates.get("CNY") if isinstance(rates, dict) else None
+            if not isinstance(data, dict):
+                continue
+            raw_cny = None
+            if isinstance(data.get("usd"), dict):
+                raw_cny = data["usd"].get("cny")
+            elif isinstance(data.get("rates"), dict):
+                raw_cny = data["rates"].get("CNY")
             val = float(raw_cny) if raw_cny is not None else 0.0
             if math.isfinite(val) and 5.0 <= val <= 10.0:
                 return round(val, 4), src_name
@@ -409,8 +415,8 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
         has_real = _FX_CACHE["source"] in _FX_VALID_SOURCES
         stale_today = (not has_real) or (_FX_CACHE["date"] != today)
         now_m = time.monotonic()
-        min_gap_s = 30.0 if force_refresh else 1800.0
-        cooldown_ok = (_FX_CACHE["last_attempt_mono"] <= 0.0 or (now_m - _FX_CACHE["last_attempt_mono"]) >= min_gap_s)
+        min_gap_s = 0.0 if force_refresh else 1800.0
+        cooldown_ok = (force_refresh or _FX_CACHE["last_attempt_mono"] <= 0.0 or (now_m - _FX_CACHE["last_attempt_mono"]) >= min_gap_s)
         if (force_refresh or stale_today) and not _FX_CACHE["refreshing"] and cooldown_ok:
             _FX_CACHE["refreshing"] = True
             _FX_CACHE["last_attempt_mono"] = now_m

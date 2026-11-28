@@ -310,7 +310,7 @@ function fmtMoney(v, signed = false) {
   return `${sym}0.00`;
 }
 
-const VALID_FX_SOURCES = new Set(["open.er-api.com", "frankfurter.app"]);
+const VALID_FX_SOURCES = new Set(["jsdelivr.net", "open.er-api.com", "frankfurter.app"]);
 
 function updateCurrencyToggleUI() {
   const btn = $("currency-toggle-btn");
@@ -532,15 +532,16 @@ async function toggleCurrency() {
 
   if (displayCurrency === "USD") {
     showToast("已切换美元 ($ USD) 显示", "brand");
+    syncDailyFxRate(true);
     return;
   }
 
-  // 切到人民币时同步最新汇率后，直接播报最终实时汇率（不再停留在“正在同步...”）
+  // 每次切换都实时向后端拉取最新汇率并刷新金额
   await syncDailyFxRate(true);
   if (displayCurrency === "CNY") {
     refreshVisibleMoneyOnly();
     const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
-    showToast(`已切换人民币显示（1 USD = ¥${rateTxt}）`, "brand");
+    showToast(`已切换人民币显示（最新汇率 1 USD = ¥${rateTxt}）`, "brand");
   }
 }
 
