@@ -869,7 +869,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Obsidian-Finish Mono Currency Switch (matches .hero-num font & glyphs; distinct from chart range toggle) */
+/* Frosted Glass Dual-Tone Currency Switch (USD Ice-Blue vs CNY Warm-Amber, matching dashboard glass aesthetic) */
 .currency-toggle-btn {
   position: relative;
   display: inline-grid;
@@ -879,23 +879,23 @@ body {
   min-width: 148px;
   padding: 3px;
   border-radius: 10px;
-  border: 1px solid rgba(15, 23, 42, 0.11);
-  background: linear-gradient(180deg, rgba(241, 245, 249, 0.92), rgba(226, 232, 240, 0.68));
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(241, 245, 249, 0.82);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
   cursor: pointer;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--muted);
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
   flex-shrink: 0;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 
 .currency-toggle-btn:hover {
-  border-color: rgba(15, 23, 42, 0.22);
+  border-color: rgba(148, 163, 184, 0.42);
 }
 
 .currency-toggle-btn:active .curr-thumb {
@@ -913,25 +913,25 @@ body {
   width: calc(50% - 3px);
   height: calc(100% - 6px);
   border-radius: 7.5px;
-  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.98) 0%, rgba(219, 234, 254, 0.86) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 0 0 1px rgba(56, 189, 248, 0.28),
-    0 2px 6px rgba(15, 23, 42, 0.24),
-    0 1px 2px rgba(15, 23, 42, 0.14);
-  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), background 0.22s ease, box-shadow 0.22s ease;
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 1px rgba(37, 99, 235, 0.26),
+    0 2px 6px -1px rgba(37, 99, 235, 0.16),
+    0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), background 0.24s ease, box-shadow 0.24s ease;
   pointer-events: none;
   z-index: 0;
 }
 
 .currency-toggle-btn[data-active="CNY"] .curr-thumb {
   transform: translateX(100%);
-  background: linear-gradient(180deg, #27272a 0%, #18181b 100%);
+  background: linear-gradient(180deg, rgba(255, 251, 235, 0.98) 0%, rgba(254, 243, 199, 0.88) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 0 0 1px rgba(251, 191, 36, 0.34),
-    0 2px 6px rgba(24, 24, 27, 0.26),
-    0 1px 2px rgba(24, 24, 27, 0.14);
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 1px rgba(217, 119, 6, 0.28),
+    0 2px 6px -1px rgba(217, 119, 6, 0.16),
+    0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .currency-toggle-btn .curr-opt {
@@ -947,46 +947,54 @@ body {
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
-  color: #475569;
-  transition: color 0.2s ease;
+  color: #64748b;
+  transition: color 0.22s ease;
 }
 
-.currency-toggle-btn .curr-opt.is-active {
-  color: #f8fafc;
+.currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
+  color: #1d4ed8;
+}
+
+.currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
+  color: #b45309;
 }
 
 [data-theme="dark"] .currency-toggle-btn {
-  background: rgba(15, 23, 42, 0.78);
-  border-color: rgba(148, 163, 184, 0.20);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+  background: rgba(15, 23, 42, 0.66);
+  border-color: rgba(148, 163, 184, 0.18);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 [data-theme="dark"] .currency-toggle-btn:hover {
-  border-color: rgba(148, 163, 184, 0.34);
+  border-color: rgba(148, 163, 184, 0.30);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-thumb {
-  background: linear-gradient(180deg, rgba(241, 245, 249, 0.96), rgba(226, 232, 240, 0.90));
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.28) 0%, rgba(30, 64, 175, 0.22) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 0 0 1px rgba(59, 130, 246, 0.30),
-    0 2px 8px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(191, 219, 254, 0.18),
+    inset 0 0 0 1px rgba(96, 165, 250, 0.36),
+    0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 [data-theme="dark"] .currency-toggle-btn[data-active="CNY"] .curr-thumb {
-  background: linear-gradient(180deg, rgba(254, 249, 235, 0.96), rgba(245, 238, 220, 0.90));
+  background: linear-gradient(180deg, rgba(217, 119, 6, 0.28) 0%, rgba(180, 83, 9, 0.22) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 0 0 1px rgba(245, 158, 11, 0.36),
-    0 2px 8px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(254, 243, 199, 0.18),
+    inset 0 0 0 1px rgba(251, 191, 36, 0.38),
+    0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-opt {
   color: #94a3b8;
 }
 
-[data-theme="dark"] .currency-toggle-btn .curr-opt.is-active {
-  color: #0f172a;
+[data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
+  color: #fcd34d;
 }
 
 /* ==========================================================================
@@ -4015,7 +4023,7 @@ html, body {
   flex-shrink: 0;
 }
 
-/* Frosted Ice-Blue Glass Range Switch (calm chart control; distinct from obsidian currency switch) */
+/* Clean Frosted-White Neutral Range Switch (calm chart control, harmonious with light terminal cards) */
 .curve-range-toggle {
   display: inline-flex;
   align-items: center;
@@ -4023,7 +4031,7 @@ html, body {
   height: 30px;
   padding: 2.5px;
   background: rgba(241, 245, 249, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 9px;
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
   flex-shrink: 0;
@@ -4054,12 +4062,12 @@ html, body {
 }
 
 .curve-range-btn.active {
-  background: linear-gradient(180deg, rgba(239, 246, 255, 0.98) 0%, rgba(219, 234, 254, 0.80) 100%);
-  border-color: rgba(37, 99, 235, 0.24);
-  color: #1d4ed8;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: var(--ink);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 1px 3px rgba(37, 99, 235, 0.12);
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
 [data-theme="dark"] .curve-range-toggle {
@@ -4073,11 +4081,11 @@ html, body {
 }
 
 [data-theme="dark"] .curve-range-btn.active {
-  background: linear-gradient(180deg, rgba(37, 99, 235, 0.26) 0%, rgba(30, 64, 175, 0.22) 100%);
-  border-color: rgba(96, 165, 250, 0.36);
-  color: #93c5fd;
+  background: linear-gradient(180deg, rgba(51, 65, 85, 0.95) 0%, rgba(30, 41, 59, 0.95) 100%);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f8fafc;
   box-shadow:
-    inset 0 1px 0 rgba(191, 219, 254, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
     0 1px 4px rgba(0, 0, 0, 0.30);
 }
 
