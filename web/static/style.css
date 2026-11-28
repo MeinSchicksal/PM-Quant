@@ -850,8 +850,10 @@ body {
 }
 
 .card-head h2 {
+  margin: 0;
   font-size: 15px;
   font-weight: 700;
+  line-height: 1.25;
   color: var(--ink);
   letter-spacing: -0.01em;
 }
@@ -873,11 +875,12 @@ body {
 .currency-toggle-btn {
   position: relative;
   display: inline-grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   height: 36px;
-  min-width: 148px;
+  width: 148px;
   padding: 3px;
+  box-sizing: border-box;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
@@ -900,9 +903,9 @@ body {
 .currency-toggle-btn .curr-thumb {
   position: absolute;
   top: 3px;
+  bottom: 3px;
   left: 3px;
   width: calc(50% - 3px);
-  height: calc(100% - 6px);
   border-radius: 7.5px;
   background: #3b82f6;
   box-shadow: 0 2px 5px rgba(59, 130, 246, 0.24);
@@ -920,11 +923,12 @@ body {
 .currency-toggle-btn .curr-opt {
   position: relative;
   z-index: 1;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
   height: 100%;
-  padding: 0 12px;
+  padding: 0;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 700;
@@ -3753,9 +3757,10 @@ html, body {
   }
   .chart-header-top {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
   }
   
   
@@ -3767,14 +3772,14 @@ html, body {
     display: inline-flex;
   }
   .chart-mode-toggle .mode-btn {
-    padding: 3px 7px;
+    padding: 4px 8px;
     font-size: 11px;
   }
   
   
   
   .canvas-container {
-    height: 368px;
+    height: clamp(250px, 40vh, 320px);
   }
 
   /* Keep UP / DOWN orderbook levels side-by-side & 3-col meta strip on mobile */
@@ -3806,21 +3811,34 @@ html, body {
     font-size: 11.5px;
   }
 
-  /* History Ledger mobile filters & table density */
+  /* History Ledger mobile filters & table density (3x2 clean grid for 6 active filters) */
   .history-table-card {
     padding: 12px;
+  }
+  .history-controls {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
   .filter-group {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
+    padding: 3px;
   }
   .filter-group .filter-btn {
     text-align: center;
     justify-content: center;
-    padding: 5px 2px;
-    font-size: 11px;
+    padding: 6px 4px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .filter-today-btn {
+    width: 100%;
+    height: 34px;
+    justify-content: center;
   }
   .exec-breakdown-strip {
     grid-template-columns: minmax(0, 1fr);
@@ -3833,7 +3851,7 @@ html, body {
   }
   
 
-  /* Modals: full-width bottom sheet on mobile */
+  /* Modals: full-width bottom sheet on mobile with safe-area padding */
   .modal-backdrop {
     padding: 6px;
     align-items: flex-end;
@@ -3854,7 +3872,7 @@ html, body {
     font-size: 14.5px;
   }
   .modal-body {
-    padding: 11px 12px;
+    padding: 11px 12px calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -4320,11 +4338,11 @@ html, body {
 @media (max-width: 780px) {
   .currency-toggle-btn {
     height: 34px;
-    min-width: 136px;
+    width: 138px;
     font-size: 12.5px;
   }
   .currency-toggle-btn .curr-opt {
-    padding: 0 10px;
+    padding: 0;
     font-size: 12.5px;
   }
   .capital-waterline {
@@ -4600,16 +4618,18 @@ html, body {
 
 .console-seg-tabs {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   padding: 3px;
   border-radius: 10px;
   background: var(--surface-muted);
   border: none;
-  gap: 2px;
+  gap: 3px;
 }
 
 .console-seg-tabs .af-btn {
+  flex: 1 1 0;
+  text-align: center;
   border: none;
   border-bottom: none !important;
   background: transparent;
