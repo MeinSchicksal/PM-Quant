@@ -1584,7 +1584,12 @@ function updateOverview(live, hist) {
       const winTxt = slugToWindowText(r.slug, r.start_ts, r.end_ts).range || r.slug;
       cells.push(`<span class="qm-form-cell ${cls}" title="${escapeHtml(winTxt)} · ${lbl} ${fmtMoney(p, true)}">${lbl}</span>`);
     });
-    setHtmlIfChanged(winSeqEl, cells.join(""));
+    // 按每 4 格一组（4×4 = 16）分段渲染，一眼可读易数
+    const groups = [];
+    for (let g = 0; g < seqSlots; g += 4) {
+      groups.push(`<div class="qm-form-group">${cells.slice(g, g + 4).join("")}</div>`);
+    }
+    setHtmlIfChanged(winSeqEl, groups.join(""));
   }
 
   const avgPnlEl = $("kpi-avg-pnl");
