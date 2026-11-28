@@ -530,8 +530,48 @@ function patchOverviewMoneyTexts(hist, live) {
       `净盈亏 ${fmtMoney(totalPnl, true)} · 下注 ${fmtMoney(turnover)} · 周转 <span id="kpi-turnover-mult">${capTurnMultiple.toFixed(2)}x</span>`
     );
   }
+  renderExecDailySummary(hist);
   drawEquityCurve(hist);
   _renderedCurrency.overview = displayCurrency;
+}
+
+function renderExecDailySummary(hist) {
+  const listEl = $("exec-daily-list");
+  const countEl = $("exec-daily-count");
+  if (!listEl) return;
+  const rawDaily = Array.isArray(hist?.daily_summary) ? hist.daily_summary : [];
+  const rows = rawDaily.slice(0, 4);
+  if (countEl) {
+    countEl.textContent = rows.length > 0 ? `近 ${rows.length} 个交易日` : "按北京时间统计";
+  }
+  if (rows.length === 0) {
+    setHtmlIfChanged(listEl, `<div class="exec-daily-empty">等待当日已结算记录</div>`);
+    return;
+  }
+  const todayStr = String(hist?.today_date || getTodayBjtDate());
+  const maxAbsPnl = Math.max(1e-6, ...rows.map((d) => Math.abs(Number(d?.pnl || 0))));
+  const html = rows
+    .map((d) => {
+      const dateStr = String(d?.date || "");
+      const shortDate = dateStr.length >= 10 ? dateStr.slice(5).replace("-", "/") : dateStr || "--";
+      const isToday = dateStr === todayStr;
+      const p = Number(d?.pnl || 0);
+      const w = Number(d?.wins || 0);
+      const l = Number(d?.losses || 0);
+      const cls = p > 1e-6 ? "up" : p < -1e-6 ? "down" : "flat";
+      const barPct = Math.abs(p) > 1e-6 ? Math.max(8, Math.min(100, (Math.abs(p) / maxAbsPnl) * 100)) : 0;
+      return `
+        <div class="exec-daily-row">
+          <span class="exec-daily-date">${escapeHtml(shortDate)}${isToday ? `<span class="exec-daily-today-tag">今日</span>` : ""}</span>
+          <div class="exec-daily-mid">
+            <div class="exec-daily-bar-track"><div class="exec-daily-bar-fill ${cls}" style="width:${barPct.toFixed(1)}%"></div></div>
+            <span class="exec-daily-wl">${w}胜 ${l}负</span>
+          </div>
+          <strong class="exec-daily-pnl ${cls}">${fmtMoney(p, true)}</strong>
+        </div>`;
+    })
+    .join("");
+  setHtmlIfChanged(listEl, html);
 }
 
 function refreshVisibleMoneyOnly() {
@@ -1498,6 +1538,7 @@ function updateOverview(live, hist) {
     }
   });
   syncHistoryFilterButtons(hist);
+  renderExecDailySummary(hist);
 
   // Active Round Card in Overview
   const liveStatusPill = $("overview-live-status");
@@ -2043,7 +2084,7 @@ function initEquityCurveInteractions() {
     drawEquityCurve(cachedHistory);
 
     const pt = equityChartGeom.pts[bestIdx];
-    canvas.style.cursor = "crosshair";
+    canvas.style.cursor = "default";
     if (bestIdx === 0) {
       tooltip.innerHTML = `
         <span class="chb-idx">起点 #0</span>
@@ -2201,6 +2242,7 @@ function renderHistoryTable(hist) {
   _renderedCurrency.history = displayCurrency;
   syncStrategyFeatures(hist);
   syncHistoryFilterButtons(hist);
+  renderExecDailySummary(hist);
 
   const scopeKey = `${hist?.batch_id || ""}|${historyFilterMode}|${historyTodayOnly ? 1 : 0}`;
   if (scopeKey !== _historyServerScopeKey) {
