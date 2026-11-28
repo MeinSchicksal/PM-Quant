@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.5.4">
+  <link rel="stylesheet" href="/static/style.css?v=3.5.5">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -220,14 +220,8 @@
             <h2>累计净收益</h2>
             <button id="currency-toggle-btn" class="currency-toggle-btn" type="button" data-active="USD" aria-label="切换美元或人民币显示" title="点击切换美元 / 人民币显示（汇率每日自动同步一次）">
               <span class="curr-thumb" aria-hidden="true"></span>
-              <span class="curr-opt is-active" data-curr="USD">
-                <svg class="curr-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8v12.4M11.2 4.6c0-1.15-1.4-2-3.2-2s-3.2.85-3.2 2c0 1.25 1.35 1.75 3.2 2.15 1.85.4 3.2.9 3.2 2.25 0 1.25-1.4 2.2-3.2 2.2s-3.2-.95-3.2-2.2"/></svg>
-                <span class="curr-code">USD</span>
-              </span>
-              <span class="curr-opt" data-curr="CNY">
-                <svg class="curr-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L8 7.5l3.8-5M8 7.5v6M4.8 9.2h6.4M4.8 11.7h6.4"/></svg>
-                <span class="curr-code">CNY</span>
-              </span>
+              <span class="curr-opt is-active" data-curr="USD">$ USD</span>
+              <span class="curr-opt" data-curr="CNY">¥ CNY</span>
             </button>
           </div>
 
@@ -308,12 +302,6 @@
               <div class="curve-hover-bar" id="equity-tooltip" hidden aria-live="polite"></div>
               <span id="pace-start-at" hidden>始于 --</span>
             </div>
-            <div class="curve-range-toggle" id="equity-range-toggle" role="group" aria-label="净值曲线时间范围">
-              <button type="button" class="curve-range-btn" data-range="24h">24小时</button>
-              <button type="button" class="curve-range-btn" data-range="7d">7天</button>
-              <button type="button" class="curve-range-btn" data-range="30d">30天</button>
-              <button type="button" class="curve-range-btn active" data-range="all">全部</button>
-            </div>
             <div class="curve-head-right">
               <div class="curve-stat-strip" aria-label="曲线极值概览">
                 <div class="cs-item">
@@ -325,6 +313,13 @@
                   <span class="cs-label" id="equity-dd-label">最大回撤</span>
                   <strong class="cs-val down" id="kpi-max-dd">$0.00</strong>
                 </div>
+              </div>
+              <span class="curve-head-divider" aria-hidden="true"></span>
+              <div class="curve-range-toggle" id="equity-range-toggle" role="group" aria-label="净值曲线时间范围">
+                <button type="button" class="curve-range-btn" data-range="24h">24小时</button>
+                <button type="button" class="curve-range-btn" data-range="7d">7天</button>
+                <button type="button" class="curve-range-btn" data-range="30d">30天</button>
+                <button type="button" class="curve-range-btn active" data-range="all">全部</button>
               </div>
             </div>
           </div>
@@ -1117,6 +1112,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.5.4"></script>
+  <script src="/static/app.js?v=3.5.5"></script>
 </body>
 </html>
