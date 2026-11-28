@@ -1,5 +1,5 @@
 // ============================================================================
-// PM-QUANT · Institutional Quantitative Trading Terminal Logic (v3.3.0)
+// PM-QUANT · Institutional Quantitative Trading Terminal Logic (v3.5.0)
 // ============================================================================
 
 const $ = (id) => document.getElementById(id);
@@ -41,7 +41,7 @@ const REGIME_META = {
   },
   normal_oscillation: {
     label: "常态双向波动 (Normal Oscillation)",
-    desc: "标准微观震荡市况，双阶段被动挂单吸筹与对冲主战场",
+    desc: "标准 5 分钟微观震荡市况，纯 Taker 顺势择机吃单主战场",
   },
   skewed_drift: {
     label: "温和偏态漂移 (Skewed Drift)",
@@ -49,15 +49,15 @@ const REGIME_META = {
   },
   trending_up: {
     label: "单边强势拉升 (Trending Up)",
-    desc: "SNR > 1.8 多头动量突破，严格禁止逆势挂单以防逆向选择",
+    desc: "SNR > 1.8 多头动量突破，顺势择机加仓并拦截逆势接飞刀",
   },
   trending_down: {
     label: "单边强势下挫 (Trending Down)",
-    desc: "SNR > 1.8 空头动量突破，严格禁止逆势挂单以防逆向选择",
+    desc: "SNR > 1.8 空头动量突破，顺势择机加仓并拦截逆势接飞刀",
   },
   strong_trend: {
     label: "单边强趋势动量 (Strong Trend)",
-    desc: "SNR > 1.8 强动量突破，严格禁止逆势挂单以防逆向选择",
+    desc: "SNR > 1.8 强动量突破，顺势择机加仓并拦截逆势接飞刀",
   },
   wide_spread: {
     label: "宽价差 · 低流动性 (Wide Spread)",
@@ -764,8 +764,8 @@ function updateNetworkTelemetry(live) {
       : "";
     const diffTitle = (sigDiff !== null && Number.isFinite(sigDiff))
       ? (sigDiff > 100
-        ? `现货源 (${net.spot_provider || "binance"}) 比 Polymarket 慢 ${Math.round(sigDiff)}ms，建议测速换更近现货源`
-        : `现货源 (${net.spot_provider || "binance"}) 与 Polymarket 延迟差 ${diffText}`)
+        ? `现货源 (${net.spot_provider || "coinbase"}) 比 Polymarket 慢 ${Math.round(sigDiff)}ms，建议测速换更近现货源`
+        : `现货源 (${net.spot_provider || "coinbase"}) 与 Polymarket 延迟差 ${diffText}`)
       : "";
     [sigDiffEl, modalSigDiffEl].forEach((el) => {
       if (!el) return;
@@ -1164,7 +1164,7 @@ function translateDecisionReason(rawReason) {
     return "BTC 近期波动过于剧烈，已启动避险模式，暂停新下单";
   }
   if (/Anti-toxicity|Toxic|shock|剧震/i.test(s)) {
-    return "BTC 刚刚突发剧烈波动，为防误判已暂停下单并撤回挂单";
+    return "BTC 刚刚突发剧烈波动，风控已自动暂停逆势下单";
   }
   if (/Post-Only|到达对盘/i.test(s)) {
     return "盘口价格瞬间移动，为防吃亏已自动撤单";
@@ -1583,7 +1583,9 @@ function updateOverview(live, hist) {
   if (!Number.isFinite(Number(hist.total_fills))) {
     totalFills = normRecords.reduce((acc, r) => acc + r.fills_count, 0);
   }
-  const maxDd = Number.isFinite(Number(hist.max_drawdown)) ? Math.max(0, Number(hist.max_drawdown)) : 0;
+  const isRangeViewOv = String(hist.curve_range || equityCurveRange || "all") !== "all";
+  const rawMaxDdOv = isRangeViewOv && hist.curve_max_drawdown !== undefined ? hist.curve_max_drawdown : hist.max_drawdown;
+  const maxDd = Number.isFinite(Number(rawMaxDdOv)) ? Math.max(0, Number(rawMaxDdOv)) : 0;
   const maxDdEl = $("kpi-max-dd");
   if (maxDdEl) {
     maxDdEl.textContent = maxDd > 1e-4 ? `-${fmtMoney(maxDd, false)}` : fmtMoney(0);
@@ -5173,7 +5175,7 @@ function renderDecisionBulletin(live) {
     setHtmlIfChanged(listEl, `
       <div class="bulletin-empty">
         <div class="bulletin-empty-title">暂无策略思路记录</div>
-        <div class="bulletin-empty-sub">每次策略判断出新的买入、挂单或风控保护动作时，都会用大白话记录在这里</div>
+        <div class="bulletin-empty-sub">每次策略产生开仓、加仓、反转调仓或风控保护判断时，都会用大白话记录在这里</div>
       </div>`);
     return;
   }
@@ -5437,13 +5439,13 @@ function updateSmoothCountdowns() {
   if (mBar) mBar.style.width = `${elapsedPct}%`;
   const roundBar = $("market-round-bar");
   if (roundBar) {
-    roundBar.classList.toggle("is-crunch", tau <= 60 && tau > 15);
+    roundBar.classList.toggle("is-crunch", tau <= 30 && tau > 15);
     roundBar.classList.toggle("is-freeze", tau <= 15 && tau > 0);
   }
 
-  // Update 4-Act Stage Stepper (v3.3): observe (0..20s) -> active (20..255s) -> freeze/late (255..300s) -> settle (0s)
+  // Update 4-Act Stage Stepper (v3.5): observe (0..20s) -> active (20..270s) -> freeze/late (270..300s) -> settle (0s)
   const stageOrder = ["observe", "active", "freeze", "settle"];
-  const curStageIdx = tau === 0 ? 3 : tau <= 45 ? 2 : elapsed < 20 ? 0 : 1;
+  const curStageIdx = tau === 0 ? 3 : tau <= 30 ? 2 : elapsed < 20 ? 0 : 1;
   document.querySelectorAll("#round-stage-stepper .stage-step").forEach((el) => {
     const idx = stageOrder.indexOf(el.getAttribute("data-stage"));
     el.classList.toggle("is-active", idx === curStageIdx);
