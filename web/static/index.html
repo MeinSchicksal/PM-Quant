@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.5.8">
+  <link rel="stylesheet" href="/static/style.css?v=3.5.9">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -218,7 +218,7 @@
         <section class="panel pnl-hero-card" aria-label="累计已结算净收益与收益速率">
           <div class="card-head">
             <h2>累计净收益</h2>
-            <button id="currency-toggle-btn" class="currency-toggle-btn" type="button" data-active="USD" aria-label="切换美元或人民币显示" title="点击切换美元 / 人民币显示（汇率每日自动同步一次）">
+            <button id="currency-toggle-btn" class="currency-toggle-btn" type="button" data-active="USD" aria-label="切换美元或人民币显示" title="点击切换美元 / 人民币显示（切换时实时同步汇率）">
               <span class="curr-thumb" aria-hidden="true"></span>
               <span class="curr-opt is-active" data-curr="USD">$ USD</span>
               <span class="curr-opt" data-curr="CNY">¥ CNY</span>
@@ -1112,6 +1112,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.5.8"></script>
+  <script src="/static/app.js?v=3.5.9"></script>
 </body>
 </html>

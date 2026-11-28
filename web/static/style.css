@@ -869,7 +869,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Clean Minimal Currency Switch */
+/* Clean Bold-Fill Currency Switch (clear background color transition: USD Blue vs CNY Amber) */
 .currency-toggle-btn {
   position: relative;
   display: inline-grid;
@@ -880,13 +880,13 @@ body {
   padding: 3px;
   border-radius: 10px;
   border: none;
-  background: #f1f5f9;
+  background: #e2e8f0;
   cursor: pointer;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.01em;
-  color: #64748b;
+  color: #475569;
   transition: background-color 0.18s ease;
   flex-shrink: 0;
   user-select: none;
@@ -894,7 +894,7 @@ body {
 }
 
 .currency-toggle-btn:hover {
-  background: #e2e8f0;
+  background: #cbd5e1;
 }
 
 .currency-toggle-btn .curr-thumb {
@@ -904,15 +904,17 @@ body {
   width: calc(50% - 3px);
   height: calc(100% - 6px);
   border-radius: 7.5px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  background: #2563eb;
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.22s ease, box-shadow 0.22s ease;
   pointer-events: none;
   z-index: 0;
 }
 
 .currency-toggle-btn[data-active="CNY"] .curr-thumb {
   transform: translateX(100%);
+  background: #d97706;
+  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.28);
 }
 
 .currency-toggle-btn .curr-opt {
@@ -928,41 +930,38 @@ body {
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
-  color: #64748b;
+  color: #475569;
   transition: color 0.18s ease;
 }
 
-.currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
-  color: #2563eb;
-}
-
-.currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
-  color: #d97706;
+.currency-toggle-btn .curr-opt.is-active {
+  color: #ffffff;
 }
 
 [data-theme="dark"] .currency-toggle-btn {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 [data-theme="dark"] .currency-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-thumb {
-  background: #1e293b;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  background: #3b82f6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme="dark"] .currency-toggle-btn[data-active="CNY"] .curr-thumb {
+  background: #d97706;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
 [data-theme="dark"] .currency-toggle-btn .curr-opt {
   color: #94a3b8;
 }
 
-[data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="USD"].is-active {
-  color: #60a5fa;
-}
-
-[data-theme="dark"] .currency-toggle-btn .curr-opt[data-curr="CNY"].is-active {
-  color: #fbbf24;
+[data-theme="dark"] .currency-toggle-btn .curr-opt.is-active {
+  color: #ffffff;
 }
 
 /* ==========================================================================
@@ -3991,14 +3990,14 @@ html, body {
   flex-shrink: 0;
 }
 
-/* Clean Minimal Range Switch */
+/* Clean Bold-Fill Range Switch */
 .curve-range-toggle {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   height: 30px;
   padding: 3px;
-  background: #f1f5f9;
+  background: #e2e8f0;
   border: none;
   border-radius: 9px;
   flex-shrink: 0;
@@ -4011,7 +4010,7 @@ html, body {
   height: 100%;
   border: none;
   background: transparent;
-  color: #64748b;
+  color: #475569;
   font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 600;
@@ -4028,13 +4027,13 @@ html, body {
 }
 
 .curve-range-btn.active {
-  background: #ffffff;
-  color: #0f172a;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  background: #0f172a;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
 }
 
 [data-theme="dark"] .curve-range-toggle {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 [data-theme="dark"] .curve-range-btn {
@@ -4046,8 +4045,8 @@ html, body {
 }
 
 [data-theme="dark"] .curve-range-btn.active {
-  background: #1e293b;
-  color: #f8fafc;
+  background: #3b82f6;
+  color: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 

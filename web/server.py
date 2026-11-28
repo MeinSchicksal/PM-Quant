@@ -376,20 +376,20 @@ def _fx_snapshot_locked(today: str) -> dict:
     }
 
 
-def _get_usd_cny_fx() -> dict:
-    """Return cached daily USD->CNY rate; syncs at most once per Beijing calendar day.
+def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
+    """Return USD->CNY rate.
 
-    - Cold start (no real cached rate yet): fetches synchronously once (and coalesces
-      concurrent callers via _FX_SYNC_EVENT) so no client receives a stale fallback rate.
-    - Warm cache (already has a real rate from yesterday): returns immediately and
-      refreshes today's rate asynchronously in the background.
-    - Disk cache enforces _FX_VALID_SOURCES allowlist so polluted/mock data is rejected.
+    - Default (`force_refresh=False`): cached per Beijing calendar day (cold start syncs once,
+      warm cross-day cache refreshes in background).
+    - Live refresh (`force_refresh=True`, e.g. `/api/fx?refresh=1` on currency toggle):
+      fetches latest spot rate synchronously with a 30s anti-burst throttle so switching
+      currency reflects real-time FX without hammering free upstream endpoints.
     """
     today = _today_bjt_str()
     cache_file = _FX_CACHE_FILE
     need_sync_fetch = False
     need_async_fetch = False
-    wait_for_inflight_cold = False
+    wait_for_inflight = False
 
     with _FX_CACHE_LOCK:
         if not _FX_CACHE["loaded"]:
@@ -409,17 +409,18 @@ def _get_usd_cny_fx() -> dict:
         has_real = _FX_CACHE["source"] in _FX_VALID_SOURCES
         stale_today = (not has_real) or (_FX_CACHE["date"] != today)
         now_m = time.monotonic()
-        cooldown_ok = (_FX_CACHE["last_attempt_mono"] <= 0.0 or (now_m - _FX_CACHE["last_attempt_mono"]) >= 1800.0)
-        if stale_today and not _FX_CACHE["refreshing"] and cooldown_ok:
+        min_gap_s = 30.0 if force_refresh else 1800.0
+        cooldown_ok = (_FX_CACHE["last_attempt_mono"] <= 0.0 or (now_m - _FX_CACHE["last_attempt_mono"]) >= min_gap_s)
+        if (force_refresh or stale_today) and not _FX_CACHE["refreshing"] and cooldown_ok:
             _FX_CACHE["refreshing"] = True
             _FX_CACHE["last_attempt_mono"] = now_m
             _FX_SYNC_EVENT.clear()
-            if not has_real:
+            if force_refresh or not has_real:
                 need_sync_fetch = True
             else:
                 need_async_fetch = True
-        elif (not has_real) and _FX_CACHE["refreshing"]:
-            wait_for_inflight_cold = True
+        elif (force_refresh or not has_real) and _FX_CACHE["refreshing"]:
+            wait_for_inflight = True
         snapshot = _fx_snapshot_locked(today)
 
     if need_sync_fetch:
@@ -439,7 +440,7 @@ def _get_usd_cny_fx() -> dict:
                 _FX_CACHE["refreshing"] = False
             _FX_SYNC_EVENT.set()
 
-    if wait_for_inflight_cold:
+    if wait_for_inflight:
         _FX_SYNC_EVENT.wait(timeout=3.0)
         with _FX_CACHE_LOCK:
             return _fx_snapshot_locked(today)
@@ -1720,7 +1721,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/fx":
-            self.send_json(_get_usd_cny_fx())
+            qs = parse_qs(parsed.query)
+            force_fx = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            self.send_json(_get_usd_cny_fx(force_refresh=force_fx))
             return
 
         if path == "/api/health":
