@@ -39,7 +39,7 @@ class TestV33PayoffWeightedEngine(unittest.TestCase):
         self.assertLess(student_t5_cdf(3.5, unit_variance=True), normal_cdf(3.5))
 
     def test_taker_first_and_calm_wide_spread_maker_fallback(self):
-        p = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0)
+        p = dict(config.PARAMS, ENABLE_MAKER_ENTRY=True, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0)
         # Case 1: Taker edge clears post-fee threshold (0.58 - 0.50 - 0.0175 = 0.0625 >= 0.035) -> Taker immediately
         bu_tk = _book(0.47, 0.50)
         bd_tk = _book(0.50, 0.53)

@@ -33,12 +33,20 @@ EOF
 sudo systemctl restart systemd-journald || true
 echo "[OK] journald capped at 200M."
 
-echo "=== [3/6] Verifying NTP clock synchronization ==="
-if command -v timedatectl >/dev/null 2>&1; then
+echo "=== [3/6] Installing & verifying chrony millisecond NTP clock sync ==="
+if ! command -v chronyc >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        sudo apt-get update -qq && sudo apt-get install -y chrony
+    fi
+fi
+if command -v chronyc >/dev/null 2>&1; then
+    sudo systemctl enable --now chrony || true
+    chronyc tracking | grep -E "Reference ID|System time|Leap status" || true
+    echo "[OK] chrony active (smooth slew clock sync; prevents >0.5s TWAP/API timestamp drift)."
+elif command -v timedatectl >/dev/null 2>&1; then
     timedatectl set-ntp true || true
     timedatectl status | grep -E "System clock synchronized|NTP service" || true
 fi
-echo "[TIP] For minimal clock step-back risk, consider installing chrony: sudo apt install -y chrony"
 
 echo "=== [4/6] Preparing /etc/pm-quant.env template ==="
 if [ ! -f /etc/pm-quant.env ]; then

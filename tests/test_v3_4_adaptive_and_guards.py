@@ -44,7 +44,7 @@ class TestV34AdaptiveAndGuards(unittest.TestCase):
         self.assertAlmostEqual(required_entry_edge(0.50, 150.0, 0.035, p, vol_bps=90.0), 0.065, places=6)
 
     def test_high_vol_pauses_maker_urgently_but_allows_thick_taker(self):
-        p = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0)
+        p = dict(config.PARAMS, ENABLE_MAKER_ENTRY=True, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0)
         # Wide spread where Taker edge (0.60 - 0.56 - 0.017 = 0.023) fails vol-adjusted threshold,
         # while Maker bid ($0.51) would pass in calm vol, but vol=42 > MAKER_MAX_VOL_BPS=35 blocks Maker urgently!
         d_block = plan_decision(

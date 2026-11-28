@@ -1,4 +1,4 @@
-"""PM-Quant Configuration & Single Source of Truth (v3.4).
+"""PM-Quant Configuration & Single Source of Truth (v3.5).
 
 All model parameters, version identity, and filesystem layout are derived here.
 No version logic or branching should exist in downstream modules.
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 # Semantic Version Identity (v<Major>.<Minor>)
-VERSION = "v3.4"
+VERSION = "v3.5"
 BATCH_ID = VERSION
 
 # Root Directory
@@ -52,7 +52,7 @@ PARAMS = {
 
     # 2. v3.3 Clean Entry Engine (Taker-First + Calm Maker Fallback + Calibrated Raw t5)
     "MODEL_T5_UNIT_VARIANCE": False,  # 关闭 sqrt(5/3) 放大：避免中段 P* 虚高 +3%~+5.5% 击穿 0.035 边际导致开盘抢跑与卡点早加仓
-    "ENABLE_MAKER_ENTRY": True,       # Keep zero-fee Maker fallback when Taker edge isn't met & spot is calm
+    "ENABLE_MAKER_ENTRY": False,      # v3.5: 连续3日伦敦实测真Maker均亏(v3.3 -$2.60 / 旧v3.4 -$0.55 / 新v3.4 -$4.65, +10s Markout -5.56¢)，关闭被动挂单切换纯Taker+顺势加仓
     "DIRECTIONAL_ANTI_TOXICITY": True,# Only block adverse moves; ALLOW Taker IOC in the direction of spot momentum
     "ENTRY_MIN_TAU_S": 15.0,          # Tail freeze cutoff (tau < 15s: cancel resting quotes, hold inventory)
     "LATE_NO_NEW_ENTRY_TAU_S": 30.0,  # Final 30s: stop opening fresh positions / adds (allow payoff-driven flip rescue only)
