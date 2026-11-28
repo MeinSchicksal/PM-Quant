@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.5.0">
+  <link rel="stylesheet" href="/static/style.css?v=3.5.1">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -297,14 +297,20 @@
               <span id="pace-start-at" hidden>始于 --</span>
             </div>
             <div class="curve-head-right">
+              <div class="curve-range-toggle" id="equity-range-toggle" role="group" aria-label="净值曲线时间范围">
+                <button type="button" class="curve-range-btn" data-range="24h">24h</button>
+                <button type="button" class="curve-range-btn" data-range="7d">7天</button>
+                <button type="button" class="curve-range-btn" data-range="30d">30天</button>
+                <button type="button" class="curve-range-btn active" data-range="all">全部</button>
+              </div>
               <div class="curve-stat-strip" aria-label="曲线极值概览">
                 <div class="cs-item">
-                  <span class="cs-label">历史峰值</span>
+                  <span class="cs-label" id="equity-peak-label">历史峰值</span>
                   <strong class="cs-val up" id="equity-peak-badge">+$0.00</strong>
                 </div>
                 <span class="cs-sep" aria-hidden="true"></span>
                 <div class="cs-item">
-                  <span class="cs-label">最大回撤</span>
+                  <span class="cs-label" id="equity-dd-label">最大回撤</span>
                   <strong class="cs-val down" id="kpi-max-dd">$0.00</strong>
                 </div>
               </div>
@@ -1099,6 +1105,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.5.0"></script>
+  <script src="/static/app.js?v=3.5.1"></script>
 </body>
 </html>

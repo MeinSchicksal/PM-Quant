@@ -499,6 +499,126 @@ class TestInvestorDashboard(unittest.TestCase):
                 ws._FX_CACHE.update(saved_cache)
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_one_year_incremental_agg_curve_ranges_and_unlimited_pagination(self):
+        import json
+        import time
+        import shutil
+        import tempfile
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from unittest.mock import patch
+        import config
+        import web.server as ws
+
+        tmp = Path(tempfile.mkdtemp(prefix="pm_1yr_"))
+        try:
+            ledgers = tmp / "2_ledgers"
+            bdir = ledgers / "v9.9"
+            bdir.mkdir(parents=True)
+            sfile = bdir / "summary.jsonl"
+
+            # Build ~900 rows (~260KB > 128KB checkpoint threshold) spanning 45 days across year boundary
+            now_ts = int(time.time() // 300) * 300
+            start_base = now_ts - 45 * 86400
+            rows = []
+            for i in range(900):
+                st = start_base + i * 3600  # 1h spacing -> covers 37.5 days, pushes recent rows near now
+                en = st + 300
+                pnl = 1.5 if (i % 3 != 0) else -1.0
+                rows.append({
+                    "slug": f"btc-updown-5m-{st}",
+                    "start": st,
+                    "end": en,
+                    "winner": "Up" if pnl > 0 else "Down",
+                    "winner_source": "gamma",
+                    "pos_up": 5.0,
+                    "pos_down": 0.0,
+                    "total_cost": 2.5,
+                    "proceeds": 4.0 if pnl > 0 else 1.5,
+                    "net_pnl": pnl,
+                    "fills_count": 1,
+                    "traded": True,
+                    "entry_mode": "taker",
+                    "regime": "normal_oscillation",
+                    "regime_source": "entry_time",
+                })
+            # Put last 5 rows within last 2 hours so 24h range has points
+            for k in range(5):
+                st = now_ts - (5 - k) * 300
+                rows[-5 + k]["slug"] = f"btc-updown-5m-{st}"
+                rows[-5 + k]["start"] = st
+                rows[-5 + k]["end"] = st + 300
+
+            sfile.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            with ws._LEDGER_AGG_LOCK:
+                ws._LEDGER_AGG_STATE.clear()
+            with ws._HISTORY_CACHE_LOCK:
+                ws._HISTORY_CACHE.clear()
+
+            with patch.object(config, "LEDGERS_DIR", ledgers), patch.object(config, "BATCH_ID", "v9.9"):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), ws.QuantHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                try:
+                    # 1. Cold scan + all/24h/7d/30d curve ranges
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history?batch=v9.9&limit=50&curve_range=all", timeout=5) as resp:
+                        h_all = json.loads(resp.read().decode("utf-8"))
+                    expected_pnl = sum(r["net_pnl"] for r in rows)
+                    self.assertEqual(h_all["total_rounds"], 900)
+                    self.assertAlmostEqual(h_all["total_pnl"], expected_pnl, places=4)
+                    self.assertLessEqual(len(h_all["equity_curve"]), 600)
+                    self.assertEqual(h_all["curve_range"], "all")
+
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history?batch=v9.9&limit=50&curve_range=24h", timeout=5) as resp:
+                        h_24h = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(h_24h["curve_range"], "24h")
+                    self.assertEqual(len(h_24h["equity_curve"]), 5)
+                    self.assertIn("curve_peak_pnl", h_24h)
+                    self.assertIn("curve_max_drawdown", h_24h)
+
+                    # 2. Pure append 1 new row (incremental O(1) append path)
+                    st_new = now_ts
+                    new_row = dict(rows[-1], slug=f"btc-updown-5m-{st_new}", start=st_new, end=st_new + 300, net_pnl=2.25)
+                    with open(sfile, "a", encoding="utf-8") as af:
+                        af.write(json.dumps(new_row) + "\n")
+                    rows.append(new_row)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history?batch=v9.9&limit=50&curve_range=all", timeout=5) as resp:
+                        h_app = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(h_app["total_rounds"], 901)
+                    self.assertAlmostEqual(h_app["total_pnl"], expected_pnl + 2.25, places=4)
+
+                    # 3. Tail reconcile rewrite of second-to-last row (128KB checkpoint path)
+                    rows[-2]["net_pnl"] = -2.50
+                    rows[-2]["winner"] = "Down"
+                    sfile.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history?batch=v9.9&limit=50&curve_range=all", timeout=5) as resp:
+                        h_rec = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(h_rec["total_rounds"], 901)
+                    self.assertAlmostEqual(h_rec["total_pnl"], sum(r["net_pnl"] for r in rows), places=4)
+
+                    # 4. Unlimited reverse pagination via /api/records (deep offset & filter)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/records?batch=v9.9&offset=0&limit=50&filter=all", timeout=5) as resp:
+                        p0 = json.loads(resp.read().decode("utf-8"))
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/records?batch=v9.9&offset=880&limit=50&filter=all", timeout=5) as resp:
+                        p_end = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(len(p0["records"]), 50)
+                    self.assertTrue(p0["has_more"])
+                    self.assertEqual(p0["records"][0]["slug"], rows[-1]["slug"])
+                    self.assertEqual(len(p_end["records"]), 21)
+                    self.assertFalse(p_end["has_more"])
+                    self.assertEqual(p_end["records"][-1]["slug"], rows[0]["slug"])
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+        finally:
+            with ws._LEDGER_AGG_LOCK:
+                ws._LEDGER_AGG_STATE.clear()
+            with ws._HISTORY_CACHE_LOCK:
+                ws._HISTORY_CACHE.clear()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

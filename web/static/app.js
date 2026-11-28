@@ -172,6 +172,10 @@ let modalChartGeom = null;
 let modalShowDeBasisSpot = false;
 let modalActionFilterMode = "all"; // "all" | "fill" | "order"
 let modalCurrentSlug = null;
+let equityCurveRange = "all"; // "all" | "24h" | "7d" | "30d"
+let _historyExtraRecords = [];
+let _historyServerHasMore = true;
+let _historyServerScopeKey = "";
 let strategyFeatures = {
   maker_enabled: false,
   pyramid_enabled: true,
@@ -479,7 +483,9 @@ function patchOverviewMoneyTexts(hist, live) {
   if ($("kpi-avgwin-amt")) $("kpi-avgwin-amt").textContent = fmtMoney(avgWin, true);
   if ($("kpi-avgloss-amt")) $("kpi-avgloss-amt").textContent = avgLoss > 1e-6 ? `-${fmtMoney(avgLoss, false)}` : `-${fmtMoney(0, false)}`;
 
-  const maxDd = Number.isFinite(Number(hist.max_drawdown)) ? Math.max(0, Number(hist.max_drawdown)) : 0;
+  const isRangeView = String(hist.curve_range || equityCurveRange || "all") !== "all";
+  const rawDdVal = isRangeView && hist.curve_max_drawdown !== undefined ? hist.curve_max_drawdown : hist.max_drawdown;
+  const maxDd = Number.isFinite(Number(rawDdVal)) ? Math.max(0, Number(rawDdVal)) : 0;
   if ($("kpi-max-dd")) $("kpi-max-dd").textContent = maxDd > 1e-4 ? `-${fmtMoney(maxDd, false)}` : fmtMoney(0);
 
   const capTurnMultiple = initialCap > 0 ? turnover / initialCap : 0;
@@ -1260,11 +1266,14 @@ function updateOverview(live, hist) {
   const fmtStartBjt = (ts) => {
     if (!ts) return "始于 --";
     const d = new Date((ts + 8 * 3600) * 1000);
+    const nowBjt = new Date(Date.now() + 8 * 3600 * 1000);
+    const yr = d.getUTCFullYear();
     const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
     const da = String(d.getUTCDate()).padStart(2, "0");
     const hh = String(d.getUTCHours()).padStart(2, "0");
     const mm = String(d.getUTCMinutes()).padStart(2, "0");
-    return `始于 ${mo}/${da} ${hh}:${mm}`;
+    const yPrefix = yr !== nowBjt.getUTCFullYear() ? `${yr}/` : "";
+    return `始于 ${yPrefix}${mo}/${da} ${hh}:${mm}`;
   };
   if ($("pace-elapsed")) {
     $("pace-elapsed").textContent = expStartTs > 0 ? fmtDuration(elapsedSec) : "--";
@@ -1682,24 +1691,28 @@ function drawEquityCurve(hist) {
   pts.forEach((p) => {
     if (p.cum_pnl > peak) peak = p.cum_pnl;
   });
+  const activeRange = String(hist?.curve_range || equityCurveRange || "all");
+  const isRangeView = activeRange !== "all";
+  const dispPeak = isRangeView && hist?.curve_peak_pnl !== undefined
+    ? Number(hist.curve_peak_pnl || 0)
+    : (hist?.peak_pnl !== undefined ? Number(hist.peak_pnl || 0) : peak);
+  const dispDd = isRangeView && hist?.curve_max_drawdown !== undefined
+    ? Math.max(0, Number(hist.curve_max_drawdown || 0))
+    : Math.max(0, Number(hist?.max_drawdown || 0));
+  if ($("equity-peak-label")) $("equity-peak-label").textContent = isRangeView ? "区间峰值" : "历史峰值";
+  if ($("equity-dd-label")) $("equity-dd-label").textContent = isRangeView ? "区间回撤" : "最大回撤";
   const peakBadge = $("equity-peak-badge");
-  if (peakBadge) peakBadge.textContent = fmtMoney(peak, true);
+  if (peakBadge) peakBadge.textContent = fmtMoney(dispPeak, true);
+  if ($("kpi-max-dd")) $("kpi-max-dd").textContent = dispDd > 1e-4 ? `-${fmtMoney(dispDd, false)}` : fmtMoney(0);
 
   if (pts.length < 2) {
     equityChartGeom = null;
     ctx.fillStyle = pal.axis;
     ctx.font = "500 12px Inter, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("暂无已结算净值点", w / 2, h / 2);
+    ctx.fillText(isRangeView ? "所选时间范围内暂无已结算成交" : "暂无已结算净值点", w / 2, h / 2);
     return;
   }
-
-  const padL = displayCurrency === "CNY" ? 64 : 54;
-  const padR = 20;
-  const padT = 22;
-  const padB = 26;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
 
   const vals = pts.map((p) => p.cum_pnl);
   let minV = Math.min(0, ...vals);
@@ -1712,6 +1725,25 @@ function drawEquityCurve(hist) {
     maxV += span * 0.16;
     minV -= span * 0.10;
   }
+
+  // Dynamic Y-axis left padding measured from formatted labels (never clips $10,000+ / ¥100,000+ after 1 year)
+  const steps = 3;
+  ctx.font = "500 10.5px 'JetBrains Mono', monospace";
+  const yTicks = [];
+  let maxLblW = 0;
+  for (let s = 0; s <= steps; s++) {
+    const val = minV + ((maxV - minV) * s) / steps;
+    const lbl = fmtMoney(val, true);
+    const mw = ctx.measureText(lbl).width;
+    if (mw > maxLblW) maxLblW = mw;
+    yTicks.push({ val, lbl });
+  }
+  const padL = Math.max(displayCurrency === "CNY" ? 64 : 54, Math.min(112, Math.ceil(maxLblW) + 14));
+  const padR = 20;
+  const padT = 22;
+  const padB = 26;
+  const plotW = Math.max(80, w - padL - padR);
+  const plotH = h - padT - padB;
 
   const xOf = (i) => padL + (i / (pts.length - 1)) * plotW;
   const yOf = (v) => padT + ((maxV - v) / (maxV - minV)) * plotH;
@@ -1743,13 +1775,11 @@ function drawEquityCurve(hist) {
   };
 
   // Minimal horizontal dashed grid lines
-  const steps = 3;
   ctx.font = "500 10.5px 'JetBrains Mono', monospace";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
 
-  for (let s = 0; s <= steps; s++) {
-    const val = minV + ((maxV - minV) * s) / steps;
+  yTicks.forEach(({ val, lbl }) => {
     const y = yOf(val);
     ctx.save();
     ctx.strokeStyle = pal.isDark ? "rgba(148, 163, 184, 0.10)" : "rgba(15, 23, 42, 0.055)";
@@ -1762,8 +1792,8 @@ function drawEquityCurve(hist) {
     ctx.restore();
 
     ctx.fillStyle = pal.axis;
-    ctx.fillText(fmtMoney(val, true), padL - 8, y);
-  }
+    ctx.fillText(lbl, padL - 8, y);
+  });
 
   // Zero baseline
   const zeroY = yOf(0);
@@ -1889,21 +1919,30 @@ function drawEquityCurve(hist) {
     ctx.stroke();
   }
 
-  // Clean X-axis time boundary labels (spaced away from Y-axis to prevent overlap)
+  // Clean X-axis time boundary labels (cross-year aware & BJT UTC+8 aligned)
+  const xFirstPt = pts.length > 1 ? pts[1] : pts[0];
+  const xLastPt = pts[pts.length - 1];
+  const firstTs = Number(xFirstPt?.ts || 0);
+  const lastTs = Number(xLastPt?.ts || 0);
+  const spanSec = firstTs > 1e9 && lastTs > 1e9 ? Math.max(0, lastTs - firstTs) : 0;
+  const firstBjt = firstTs > 1e9 ? new Date((firstTs + 8 * 3600) * 1000) : null;
+  const lastBjt = lastTs > 1e9 ? new Date((lastTs + 8 * 3600) * 1000) : null;
+  const crossYear = Boolean(firstBjt && lastBjt && firstBjt.getUTCFullYear() !== lastBjt.getUTCFullYear());
   const _fmtCurveTs = (p) => {
     const ts = Number(p?.ts || 0);
     if (ts > 1e9) {
-      const d = new Date(ts * 1000);
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      const dd = String(d.getDate()).padStart(2, "0");
-      const hh = String(d.getHours()).padStart(2, "0");
-      const mi = String(d.getMinutes()).padStart(2, "0");
+      const d = new Date((ts + 8 * 3600) * 1000);
+      const yy = d.getUTCFullYear();
+      const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(d.getUTCDate()).padStart(2, "0");
+      const hh = String(d.getUTCHours()).padStart(2, "0");
+      const mi = String(d.getUTCMinutes()).padStart(2, "0");
+      if (crossYear || spanSec >= 180 * 86400) return `${yy}/${mm}/${dd}`;
+      if (spanSec >= 7 * 86400) return `${mm}/${dd}`;
       return `${mm}/${dd} ${hh}:${mi}`;
     }
     return "";
   };
-  const xFirstPt = pts.length > 1 ? pts[1] : pts[0];
-  const xLastPt = pts[pts.length - 1];
   const leftLbl = _fmtCurveTs(xFirstPt) || "#1";
   const rightLbl = _fmtCurveTs(xLastPt) || `#${xLastPt.idx}`;
   ctx.fillStyle = pal.axis;
@@ -2116,9 +2155,31 @@ function renderHistoryTable(hist) {
   syncStrategyFeatures(hist);
   syncHistoryFilterButtons(hist);
 
+  const scopeKey = `${hist?.batch_id || ""}|${historyFilterMode}|${historyTodayOnly ? 1 : 0}`;
+  if (scopeKey !== _historyServerScopeKey) {
+    _historyServerScopeKey = scopeKey;
+    _historyExtraRecords = [];
+    _historyServerHasMore = true;
+    _historyRenderCap = 200;
+  }
+
   const rawRecords = Array.isArray(hist?.records) ? hist.records : [];
   const totalServerRounds = Number(hist?.records_total || hist?.total_rounds || rawRecords.length);
-  const allRecords = rawRecords.map(normalizeRecord).filter(Boolean);
+  const mergedRaw = [];
+  const seenSlugs = new Set();
+  for (const rec of rawRecords) {
+    const sk = rec?.slug;
+    if (sk && seenSlugs.has(sk)) continue;
+    if (sk) seenSlugs.add(sk);
+    mergedRaw.push(rec);
+  }
+  for (const rec of _historyExtraRecords) {
+    const sk = rec?.slug;
+    if (sk && seenSlugs.has(sk)) continue;
+    if (sk) seenSlugs.add(sk);
+    mergedRaw.push(rec);
+  }
+  const allRecords = mergedRaw.map(normalizeRecord).filter(Boolean);
   const todayDateStr = String(hist?.today_date || "");
   const fmtBjtYmd = (ts) => {
     if (!ts) return "";
@@ -2141,22 +2202,35 @@ function renderHistoryTable(hist) {
 
   const visible = filtered.slice(0, _historyRenderCap);
   if (countEl) {
-    const isNarrowed = filtered.length !== allRecords.length;
+    const isNarrowed = historyFilterMode !== "all" || historyTodayOnly;
     const statHtml = isNarrowed
-      ? `${filtered.length} / ${totalServerRounds} 场`
+      ? `已载入 ${filtered.length} 场（总 ${totalServerRounds} 场）`
       : `${totalServerRounds} 场`;
     setHtmlIfChanged(countEl, statHtml);
   }
 
+  const canFetchMoreFromServer = _historyServerHasMore && (
+    (hist?.records_truncated && totalServerRounds > allRecords.length) ||
+    (totalServerRounds > rawRecords.length && (historyFilterMode !== "all" || historyTodayOnly))
+  );
+
   if (visible.length === 0) {
-    setHtmlIfChanged(tbody, `<tr><td colspan="9" class="action-empty">当前筛选条件下暂无场次记录</td></tr>`);
+    const emptyAction = canFetchMoreFromServer
+      ? `<div style="margin-top:8px"><button type="button" class="filter-btn" id="history-fetch-older-btn">继续向更早历史中检索...</button></div>`
+      : "";
+    if (setHtmlIfChanged(tbody, `<tr><td colspan="9" class="action-empty">当前筛选条件下暂无场次记录${emptyAction}</td></tr>`)) {
+      const olderEmptyBtn = $("history-fetch-older-btn");
+      if (olderEmptyBtn) {
+        olderEmptyBtn.addEventListener("click", () => fetchOlderHistoryPage(olderEmptyBtn, hist, filtered.length));
+      }
+    }
     return;
   }
   let rowsHtml = visible.map((r) => buildRoundTableRow(r, false)).join("");
   if (filtered.length > visible.length) {
-    rowsHtml += `<tr><td colspan="9" class="action-empty"><button type="button" class="filter-btn" id="history-load-more-btn">显示更多（剩余 ${filtered.length - visible.length} 场）</button></td></tr>`;
-  } else if (hist?.records_truncated && totalServerRounds > allRecords.length) {
-    rowsHtml += `<tr><td colspan="9" class="action-empty"><button type="button" class="filter-btn" id="history-fetch-older-btn">从服务端加载更早记录（已载入 ${allRecords.length} / ${totalServerRounds} 场）</button></td></tr>`;
+    rowsHtml += `<tr><td colspan="9" class="action-empty"><button type="button" class="filter-btn" id="history-load-more-btn">显示更多（已缓存剩余 ${filtered.length - visible.length} 场）</button></td></tr>`;
+  } else if (canFetchMoreFromServer) {
+    rowsHtml += `<tr><td colspan="9" class="action-empty"><button type="button" class="filter-btn" id="history-fetch-older-btn">从服务端加载更早记录（已载入 ${filtered.length} / 总 ${totalServerRounds} 场）</button></td></tr>`;
   }
   if (setHtmlIfChanged(tbody, rowsHtml)) {
     const moreBtn = $("history-load-more-btn");
@@ -2168,23 +2242,31 @@ function renderHistoryTable(hist) {
     }
     const olderBtn = $("history-fetch-older-btn");
     if (olderBtn) {
-      olderBtn.addEventListener("click", async () => {
-        olderBtn.disabled = true;
-        olderBtn.textContent = "正在加载更早场次...";
-        const nextLim = Math.min(5000, Math.max(allRecords.length + 500, 1000));
-        try {
-          const r = await fetchWithTimeout(`/api/history?limit=${nextLim}`, { cache: "no-store" }, 10000);
-          if (r.ok) {
-            cachedHistory = await r.json();
-            _historyRenderCap = nextLim;
-            renderHistoryTable(cachedHistory);
-          }
-        } catch (_) {
-          olderBtn.disabled = false;
-          olderBtn.textContent = "加载失败，点击重试";
-        }
-      });
+      olderBtn.addEventListener("click", () => fetchOlderHistoryPage(olderBtn, hist, filtered.length));
     }
+  }
+}
+
+async function fetchOlderHistoryPage(btnEl, hist, currentMatchedCount) {
+  if (!btnEl) return;
+  btnEl.disabled = true;
+  btnEl.textContent = "正在加载更早场次...";
+  const batchParam = hist?.batch_id ? `&batch=${encodeURIComponent(hist.batch_id)}` : "";
+  const url = `/api/records?offset=${Math.max(0, currentMatchedCount)}&limit=300&filter=${encodeURIComponent(historyFilterMode)}&today_only=${historyTodayOnly ? "1" : "0"}${batchParam}`;
+  try {
+    const r = await fetchWithTimeout(url, { cache: "no-store" }, 10000);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const page = await r.json();
+    const rows = Array.isArray(page?.records) ? page.records : [];
+    if (rows.length > 0) {
+      _historyExtraRecords = _historyExtraRecords.concat(rows);
+      _historyRenderCap = Math.max(_historyRenderCap, currentMatchedCount + rows.length);
+    }
+    _historyServerHasMore = Boolean(page?.has_more) && rows.length > 0;
+    renderHistoryTable(cachedHistory || hist);
+  } catch (_) {
+    btnEl.disabled = false;
+    btnEl.textContent = "加载失败，点击重试";
   }
 }
 
@@ -5385,7 +5467,8 @@ async function refreshHistoryInBackground(isManual = false, curSlug = null, curF
   }
   _historyInFlight = true;
   try {
-    const histRes = await fetchWithTimeout("/api/history?limit=300", { cache: "no-store" }, 8000);
+    const histUrl = `/api/history?limit=300&curve_range=${encodeURIComponent(equityCurveRange)}`;
+    const histRes = await fetchWithTimeout(histUrl, { cache: "no-store" }, 8000);
     if (!histRes.ok) {
       throw new Error(`HTTP history=${histRes.status}`);
     }
@@ -5538,6 +5621,24 @@ function initInteractions() {
   const refreshBtn = $("refresh-btn");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", () => fetchAll(true));
+  }
+
+  const rangeToggle = $("equity-range-toggle");
+  if (rangeToggle) {
+    rangeToggle.addEventListener("click", (e) => {
+      const btn = e.target.closest(".curve-range-btn[data-range]");
+      if (!btn) return;
+      const nextRange = btn.dataset.range || "all";
+      if (nextRange === equityCurveRange) return;
+      equityCurveRange = nextRange;
+      equityHoverIdx = null;
+      const tip = $("equity-tooltip");
+      if (tip) tip.hidden = true;
+      rangeToggle.querySelectorAll(".curve-range-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      refreshHistoryInBackground(true, cachedLive?.slug || null, Number(cachedLive?.fills_count || 0));
+    });
   }
 
   const filterGroup = $("history-filter-group");

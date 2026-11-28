@@ -4000,7 +4000,49 @@ html, body {
 .curve-head-right {
   display: flex;
   align-items: center;
+  gap: 10px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.curve-range-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.curve-range-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.curve-range-btn:hover {
+  color: var(--ink);
+}
+
+.curve-range-btn.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .curve-range-btn.active {
+  background: rgba(51, 65, 85, 0.85);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 /* Row 3: Clean Lower Grid (Left 55%: Clickable Table | Right 45%: Pure Typography Matrix) */
@@ -4249,13 +4291,22 @@ html, body {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .curve-range-btn {
+    padding: 3px 7px;
+    font-size: 10.5px;
   }
   
   .tempo-item {
-    padding: 0 7px;
+    padding: 0 6px;
   }
   .tempo-val {
-    font-size: 13.5px;
+    font-size: clamp(11.5px, 3.2vw, 13.5px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   
   .exec-ch-name {

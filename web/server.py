@@ -10,6 +10,7 @@ import json
 import math
 import time
 import gzip
+import hashlib
 import hmac
 import base64
 import shutil
@@ -289,11 +290,17 @@ _DETAIL_CACHE_MAX_ENTRIES = 24
 
 _HISTORY_CACHE = OrderedDict()
 _HISTORY_CACHE_LOCK = threading.Lock()
-_HISTORY_CACHE_MAX_ENTRIES = 8
+_HISTORY_CACHE_MAX_ENTRIES = 4
 
-_SUMMARY_AGG_CACHE = OrderedDict()
-_SUMMARY_AGG_LOCK = threading.Lock()
-_SUMMARY_AGG_MAX_ENTRIES = 8
+# Per-batch incremental summary.jsonl aggregator (O(1) RAM tail-append & 128KB checkpoint patch)
+# Prevents scanning 105k+ lines (~50MB at 1 year) on every 5-minute settlement/reconcile.
+_LEDGER_AGG_STATE = OrderedDict()
+_LEDGER_AGG_LOCK = threading.Lock()
+_SUMMARY_AGG_CACHE = _LEDGER_AGG_STATE  # backward-compatible alias for cache clear/tests
+_SUMMARY_AGG_LOCK = _LEDGER_AGG_LOCK
+_LEDGER_AGG_MAX_BATCHES = 2
+_LEDGER_TAIL_CHECKPOINT_BYTES = 131072
+_LEDGER_RECENT_BUF_MAX = 500
 
 _ENTRY_MODE_CACHE = OrderedDict()
 _ENTRY_MODE_LOCK = threading.Lock()
@@ -556,6 +563,625 @@ def _downsample_curve(points: list, max_points: int = 600) -> list:
     if idxs[-1] != n - 1:
         idxs.append(n - 1)
     return [points[i] for i in idxs]
+
+
+def _file_window_digest(fh, offset: int, length: int) -> bytes:
+    """Read up to `length` bytes at `offset` and return its SHA-1 digest for prefix integrity check."""
+    if offset < 0 or length <= 0:
+        return b""
+    fh.seek(offset)
+    data = fh.read(length)
+    return hashlib.sha1(data).digest()
+
+
+def _new_ledger_state() -> dict:
+    return {
+        "total_rounds": 0,
+        "total_pnl": 0.0,
+        "total_won": 0.0,
+        "total_lost": 0.0,
+        "turnover": 0.0,
+        "wins": 0,
+        "losses": 0,
+        "paired_rounds": 0,
+        "total_fills": 0,
+        "count": 0,
+        "running_pnl": 0.0,
+        "peak_pnl": 0.0,
+        "max_drawdown": 0.0,
+        # Compact tuples (idx, start_ts, cum_pnl, round_pnl): ~6MB RAM even at 1-year 105k rounds
+        "equity_curve_raw": [],
+        "trend_n": 1,       # includes synthetic origin (0, 0)
+        "trend_sx": 0.0,
+        "trend_sy": 0.0,
+        "trend_sxx": 0.0,
+        "trend_sxy": 0.0,
+        "regime_stats": {},
+        "occurrence": {},
+        "brier_model_sum": 0.0,
+        "brier_market_sum": 0.0,
+        "brier_count": 0,
+        "daily_map": {},
+        "first_start_ts": 0.0,
+        "last_end_ts": 0.0,
+        "exec_breakdown": {
+            "maker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+            "taker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+            "flip": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+        },
+        "recent_buf": deque(maxlen=_LEDGER_RECENT_BUF_MAX),
+    }
+
+
+def _snapshot_ledger_state(st: dict) -> dict:
+    """Create a deep-enough checkpoint snapshot (curve list copied by length marker, zero duplication)."""
+    return {
+        "total_rounds": st["total_rounds"],
+        "total_pnl": st["total_pnl"],
+        "total_won": st["total_won"],
+        "total_lost": st["total_lost"],
+        "turnover": st["turnover"],
+        "wins": st["wins"],
+        "losses": st["losses"],
+        "paired_rounds": st["paired_rounds"],
+        "total_fills": st["total_fills"],
+        "count": st["count"],
+        "running_pnl": st["running_pnl"],
+        "peak_pnl": st["peak_pnl"],
+        "max_drawdown": st["max_drawdown"],
+        "curve_len": len(st["equity_curve_raw"]),
+        "trend_n": st["trend_n"],
+        "trend_sx": st["trend_sx"],
+        "trend_sy": st["trend_sy"],
+        "trend_sxx": st["trend_sxx"],
+        "trend_sxy": st["trend_sxy"],
+        "regime_stats": {k: dict(v) for k, v in st["regime_stats"].items()},
+        "occurrence": dict(st["occurrence"]),
+        "brier_model_sum": st["brier_model_sum"],
+        "brier_market_sum": st["brier_market_sum"],
+        "brier_count": st["brier_count"],
+        "daily_map": {k: dict(v) for k, v in st["daily_map"].items()},
+        "first_start_ts": st["first_start_ts"],
+        "last_end_ts": st["last_end_ts"],
+        "exec_breakdown": {k: dict(v) for k, v in st["exec_breakdown"].items()},
+        "recent_buf": list(st["recent_buf"]),
+    }
+
+
+def _restore_ledger_state(snap: dict, curve_list: list) -> dict:
+    """Restore mutable accumulator state from a checkpoint snapshot without copying the full curve."""
+    del curve_list[snap["curve_len"]:]
+    return {
+        "total_rounds": snap["total_rounds"],
+        "total_pnl": snap["total_pnl"],
+        "total_won": snap["total_won"],
+        "total_lost": snap["total_lost"],
+        "turnover": snap["turnover"],
+        "wins": snap["wins"],
+        "losses": snap["losses"],
+        "paired_rounds": snap["paired_rounds"],
+        "total_fills": snap["total_fills"],
+        "count": snap["count"],
+        "running_pnl": snap["running_pnl"],
+        "peak_pnl": snap["peak_pnl"],
+        "max_drawdown": snap["max_drawdown"],
+        "equity_curve_raw": curve_list,
+        "trend_n": snap["trend_n"],
+        "trend_sx": snap["trend_sx"],
+        "trend_sy": snap["trend_sy"],
+        "trend_sxx": snap["trend_sxx"],
+        "trend_sxy": snap["trend_sxy"],
+        "regime_stats": {k: dict(v) for k, v in snap["regime_stats"].items()},
+        "occurrence": dict(snap["occurrence"]),
+        "brier_model_sum": snap["brier_model_sum"],
+        "brier_market_sum": snap["brier_market_sum"],
+        "brier_count": snap["brier_count"],
+        "daily_map": {k: dict(v) for k, v in snap["daily_map"].items()},
+        "first_start_ts": snap["first_start_ts"],
+        "last_end_ts": snap["last_end_ts"],
+        "exec_breakdown": {k: dict(v) for k, v in snap["exec_breakdown"].items()},
+        "recent_buf": deque(snap["recent_buf"], maxlen=_LEDGER_RECENT_BUF_MAX),
+    }
+
+
+def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str) -> None:
+    """Apply a single decoded summary.jsonl row into the incremental accumulator state."""
+    if not isinstance(w, dict):
+        return
+    if str(w.get("slug", "")).startswith("test_"):
+        return
+
+    st["total_rounds"] += 1
+    st_ts = _num(w.get("start"))
+    if st_ts <= 0:
+        _slug_s = str(w.get("slug") or "")
+        if _slug_s.rsplit("-", 1)[-1].isdigit():
+            st_ts = float(_slug_s.rsplit("-", 1)[-1])
+    en_ts = _num(w.get("end")) or (st_ts + 300.0 if st_ts > 0 else 0.0)
+    if st_ts > 0 and (st["first_start_ts"] <= 0 or st_ts < st["first_start_ts"]):
+        st["first_start_ts"] = st_ts
+    if en_ts > st["last_end_ts"]:
+        st["last_end_ts"] = en_ts
+    st["recent_buf"].append(w)
+
+    fills_c = int(_num(w.get("fills_count")))
+    st["total_fills"] += fills_c
+    pnl = _num(w.get("net_pnl"))
+    is_traded = bool(w.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
+
+    raw_reg = w.get("regime") or "unlabeled"
+    occ = st["occurrence"]
+    occ[raw_reg] = occ.get(raw_reg, 0) + 1
+
+    bm_v = w.get("brier_model")
+    bk_v = w.get("brier_market")
+    if bm_v is not None and bk_v is not None:
+        try:
+            bm_f = float(bm_v)
+            bk_f = float(bk_v)
+            if math.isfinite(bm_f) and math.isfinite(bk_f):
+                st["brier_model_sum"] += bm_f
+                st["brier_market_sum"] += bk_f
+                st["brier_count"] += 1
+        except (TypeError, ValueError):
+            pass
+
+    if is_traded:
+        e_mode = _infer_entry_mode(ledger_dir, w)
+        if e_mode:
+            w["entry_mode"] = e_mode
+            eb_key = "taker" if e_mode == "mode_b" else e_mode
+            eb = st["exec_breakdown"].get(eb_key)
+            if eb is not None:
+                eb["count"] += 1
+                eb["pnl"] = round(eb["pnl"] + pnl, 4)
+                if pnl > 1e-9:
+                    eb["wins"] += 1
+                elif pnl < -1e-9:
+                    eb["losses"] += 1
+
+        st["count"] += 1
+        cnt = st["count"]
+        st["total_pnl"] += pnl
+        st["running_pnl"] += pnl
+        rp = st["running_pnl"]
+        if rp > st["peak_pnl"]:
+            st["peak_pnl"] = rp
+        dd_now = st["peak_pnl"] - rp
+        if dd_now > st["max_drawdown"]:
+            st["max_drawdown"] = dd_now
+        st["turnover"] += _num(w.get("total_cost"))
+        if pnl > 1e-9:
+            st["total_won"] += pnl
+            st["wins"] += 1
+        elif pnl < -1e-9:
+            st["total_lost"] += abs(pnl)
+            st["losses"] += 1
+        if _num(w.get("pos_up")) > 1e-6 and _num(w.get("pos_down")) > 1e-6:
+            st["paired_rounds"] += 1
+
+        rp_r = round(rp, 4)
+        st["equity_curve_raw"].append((cnt, st_ts, rp_r, round(pnl, 4)))
+        x_val = float(cnt)
+        st["trend_n"] += 1
+        st["trend_sx"] += x_val
+        st["trend_sy"] += rp_r
+        st["trend_sxx"] += x_val * x_val
+        st["trend_sxy"] += x_val * rp_r
+
+        ts = _num(w.get("end", w.get("start")))
+        day_k = datetime.datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d") if ts > 0 else today_cal
+        b_day = st["daily_map"].setdefault(day_k, {"date": day_k, "pnl": 0.0, "traded": 0, "wins": 0, "losses": 0})
+        b_day["pnl"] = round(b_day["pnl"] + pnl, 4)
+        b_day["traded"] += 1
+        if pnl > 1e-9:
+            b_day["wins"] += 1
+        elif pnl < -1e-9:
+            b_day["losses"] += 1
+
+        reg = raw_reg if w.get("regime_source") == "entry_time" else "legacy"
+        bucket = st["regime_stats"].setdefault(reg, {
+            "rounds": 0, "traded": 0, "wins": 0, "losses": 0, "flats": 0,
+            "net_pnl": 0.0, "_n": 0, "_mean": 0.0, "_m2": 0.0,
+        })
+        bucket["traded"] += 1
+        bucket["net_pnl"] = round(bucket["net_pnl"] + pnl, 4)
+        if pnl > 1e-9:
+            bucket["wins"] += 1
+        elif pnl < -1e-9:
+            bucket["losses"] += 1
+        else:
+            bucket["flats"] += 1
+        n_cur = bucket["_n"] + 1
+        delta = pnl - bucket["_mean"]
+        new_mean = bucket["_mean"] + delta / n_cur
+        bucket["_n"] = n_cur
+        bucket["_mean"] = new_mean
+        bucket["_m2"] += delta * (pnl - new_mean)
+
+
+def _finalize_ledger_agg(st: dict, today_cal: str) -> dict:
+    """Build lightweight read-only summary view from incremental state (never mutates `st`)."""
+    count = st["count"]
+    wins = st["wins"]
+    losses = st["losses"]
+    flats = count - wins - losses
+
+    regime_out = {}
+    for reg, raw_b in st["regime_stats"].items():
+        regime_out[reg] = dict(raw_b)
+    for reg, r_cnt in st["occurrence"].items():
+        regime_out.setdefault(reg, {
+            "rounds": 0, "traded": 0, "wins": 0, "losses": 0, "flats": 0,
+            "net_pnl": 0.0, "_n": 0, "_mean": 0.0, "_m2": 0.0,
+        })["rounds"] = r_cnt
+    if "legacy" in regime_out:
+        regime_out["legacy"]["rounds"] = regime_out["legacy"]["traded"]
+
+    for bucket in regime_out.values():
+        n = bucket.pop("_n", 0)
+        mean = bucket.pop("_mean", 0.0)
+        m2 = bucket.pop("_m2", 0.0)
+        if n:
+            var = (m2 / (n - 1)) if n > 1 else 0.0
+            sd = math.sqrt(max(0.0, var))
+            se = sd / math.sqrt(n) if n else 0.0
+            bucket["mean"] = round(mean, 4)
+            bucket["sd"] = round(sd, 4)
+            bucket["ci_low"] = round(mean - 1.96 * se, 4)
+            bucket["ci_high"] = round(mean + 1.96 * se, 4)
+            bucket["t_stat"] = round(mean / se, 2) if se else 0.0
+        else:
+            bucket["mean"] = bucket["sd"] = 0.0
+            bucket["ci_low"] = bucket["ci_high"] = 0.0
+            bucket["t_stat"] = 0.0
+        bucket["sample_ok"] = n >= ATTRIBUTION_MIN_SAMPLES
+
+    rev_recent = list(reversed(st["recent_buf"]))
+    daily_summary = [dict(st["daily_map"][k]) for k in sorted(st["daily_map"].keys(), reverse=True)[:14]]
+    today_bucket = dict(st["daily_map"].get(today_cal, {"pnl": 0.0, "traded": 0, "wins": 0, "losses": 0}))
+    base_rounds_50 = [_public_round(w, {}) for w in rev_recent[:50]]
+
+    trend_slope = 0.0
+    pnl_trend = "pending"
+    if count >= 3 and st["trend_n"] >= 4:
+        n_pts = float(st["trend_n"])
+        sx = st["trend_sx"]
+        sy = st["trend_sy"]
+        denom = st["trend_sxx"] - (sx * sx) / n_pts
+        if denom > 1e-9:
+            trend_slope = (st["trend_sxy"] - (sx * sy) / n_pts) / denom
+        if trend_slope > 0.08 and st["total_pnl"] > 0:
+            pnl_trend = "up"
+        elif trend_slope < -0.08 and st["total_pnl"] < 0:
+            pnl_trend = "down"
+        else:
+            pnl_trend = "flat"
+
+    bc = st["brier_count"]
+    return {
+        "total_rounds": st["total_rounds"],
+        "first_start_ts": st["first_start_ts"],
+        "last_end_ts": st["last_end_ts"],
+        "trend_slope": round(trend_slope, 4),
+        "pnl_trend": pnl_trend,
+        "total_pnl": st["total_pnl"],
+        "total_won": st["total_won"],
+        "total_lost": st["total_lost"],
+        "turnover": st["turnover"],
+        "wins": wins,
+        "losses": losses,
+        "flats": flats,
+        "paired_rounds": st["paired_rounds"],
+        "total_fills": st["total_fills"],
+        "peak_pnl": st["peak_pnl"],
+        "max_drawdown": st["max_drawdown"],
+        "count": count,
+        "regime_stats": regime_out,
+        "rev_recent": rev_recent,
+        "base_rounds_50": base_rounds_50,
+        "daily_summary": daily_summary,
+        "today_bucket": today_bucket,
+        "equity_curve_raw": st["equity_curve_raw"],
+        "brier_count": bc,
+        "brier_model": round(st["brier_model_sum"] / bc, 5) if bc > 0 else None,
+        "brier_market": round(st["brier_market_sum"] / bc, 5) if bc > 0 else None,
+        "execution_breakdown": {
+            k: {
+                "count": v["count"],
+                "wins": v["wins"],
+                "losses": v["losses"],
+                "win_rate": round((v["wins"] / (v["wins"] + v["losses"])) * 100.0, 1) if (v["wins"] + v["losses"]) > 0 else 0.0,
+                "pnl": round(v["pnl"], 4),
+            }
+            for k, v in st["exec_breakdown"].items()
+        },
+    }
+
+
+def _get_or_update_ledger_agg(target_batch: str, ledger_dir: Path, summary_file: Path, sum_sig: tuple, today_cal: str) -> dict:
+    """Incrementally maintain summary.jsonl aggregates with O(1) append and 128KB checkpoint reconcile.
+
+    - Unchanged file: instant O(1) cache hit.
+    - Pure append (every 5m settlement): seeks to previous EOF and reads only the newly appended bytes.
+    - Tail reconcile (TWAP/Gamma patching last 64KB): restores checkpoint snapshot before last 128KB
+      and re-scans only the last ~250 lines instead of all 105k lines.
+    - Cold start / truncated / historical edit: falls back to full single-pass streaming scan.
+    """
+    tz = _display_tz()
+    file_size = int(sum_sig[1]) if sum_sig else 0
+    cache_key = (target_batch, str(summary_file))
+
+    with _LEDGER_AGG_LOCK:
+        entry = _LEDGER_AGG_STATE.get(cache_key)
+        if entry is not None:
+            _LEDGER_AGG_STATE.move_to_end(cache_key)
+            if entry["sum_sig"] == sum_sig and entry["today_cal"] == today_cal:
+                return entry["agg"]
+
+        if not summary_file.exists() or file_size <= 0:
+            st = _new_ledger_state()
+            agg = _finalize_ledger_agg(st, today_cal)
+            _LEDGER_AGG_STATE[cache_key] = {
+                "sum_sig": sum_sig,
+                "today_cal": today_cal,
+                "file_offset": 0,
+                "head_hash": b"",
+                "eof_tail_hash": b"",
+                "checkpoint_offset": 0,
+                "checkpoint_tail_hash": b"",
+                "checkpoint_snap": None,
+                "state": st,
+                "agg": agg,
+            }
+            while len(_LEDGER_AGG_STATE) > _LEDGER_AGG_MAX_BATCHES:
+                _LEDGER_AGG_STATE.popitem(last=False)
+            return agg
+
+        mode = "full"
+        st = None
+        start_offset = 0
+        try:
+            with open(summary_file, "rb") as fh:
+                cur_head_hash = _file_window_digest(fh, 0, min(4096, file_size))
+                if entry is not None and entry["head_hash"] == cur_head_hash:
+                    prev_off = int(entry.get("file_offset", 0))
+                    # Fast path 1: pure append (existing prefix & old EOF tail unchanged)
+                    if prev_off > 0 and file_size >= prev_off:
+                        tail_len = min(4096, prev_off)
+                        cur_old_eof_hash = _file_window_digest(fh, prev_off - tail_len, tail_len)
+                        if cur_old_eof_hash == entry.get("eof_tail_hash"):
+                            mode = "append"
+                            st = entry["state"]
+                            start_offset = prev_off
+                    # Fast path 2: tail reconcile (file prefix up to checkpoint unchanged)
+                    if mode == "full" and entry.get("checkpoint_snap") is not None:
+                        cp_off = int(entry.get("checkpoint_offset", 0))
+                        if cp_off > 0 and file_size >= cp_off:
+                            cp_tail_len = min(4096, cp_off)
+                            cur_cp_hash = _file_window_digest(fh, cp_off - cp_tail_len, cp_tail_len)
+                            if cur_cp_hash == entry.get("checkpoint_tail_hash"):
+                                mode = "checkpoint"
+                                st = _restore_ledger_state(entry["checkpoint_snap"], entry["state"]["equity_curve_raw"])
+                                start_offset = cp_off
+
+                if st is None:
+                    st = _new_ledger_state()
+                    start_offset = 0
+                    mode = "full"
+
+                # Target offset for refreshing checkpoint (~128KB before EOF so tail reconciles always hit it)
+                cp_target = max(0, file_size - _LEDGER_TAIL_CHECKPOINT_BYTES)
+                new_cp_offset = entry["checkpoint_offset"] if (entry is not None and mode != "full") else 0
+                new_cp_snap = entry["checkpoint_snap"] if (entry is not None and mode != "full") else None
+                new_cp_hash = entry["checkpoint_tail_hash"] if (entry is not None and mode != "full") else b""
+
+                fh.seek(start_offset)
+                while True:
+                    raw_ln = fh.readline()
+                    if not raw_ln:
+                        break
+                    pos_after = fh.tell()
+                    if not raw_ln.strip():
+                        continue
+                    try:
+                        w = json.loads(raw_ln.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                        continue
+                    _ingest_summary_row(st, ledger_dir, w, tz, today_cal)
+                    # Capture/advance checkpoint once we cross cp_target (and only if advancing by >= 64KB or unset)
+                    if cp_target > 0 and pos_after >= cp_target and (new_cp_snap is None or (pos_after - new_cp_offset) >= 65536):
+                        if pos_after < file_size:
+                            new_cp_offset = pos_after
+                            new_cp_snap = _snapshot_ledger_state(st)
+                            cp_tlen = min(4096, new_cp_offset)
+                            new_cp_hash = _file_window_digest(fh, new_cp_offset - cp_tlen, cp_tlen)
+                            fh.seek(pos_after)
+
+                end_offset = fh.tell()
+                eof_tlen = min(4096, end_offset)
+                eof_tail_hash = _file_window_digest(fh, end_offset - eof_tlen, eof_tlen)
+        except OSError:
+            st = _new_ledger_state()
+            end_offset = 0
+            cur_head_hash = b""
+            eof_tail_hash = b""
+            new_cp_offset = 0
+            new_cp_snap = None
+            new_cp_hash = b""
+
+        agg = _finalize_ledger_agg(st, today_cal)
+        _LEDGER_AGG_STATE[cache_key] = {
+            "sum_sig": sum_sig,
+            "today_cal": today_cal,
+            "file_offset": end_offset,
+            "head_hash": cur_head_hash,
+            "eof_tail_hash": eof_tail_hash,
+            "checkpoint_offset": new_cp_offset,
+            "checkpoint_tail_hash": new_cp_hash,
+            "checkpoint_snap": new_cp_snap,
+            "state": st,
+            "agg": agg,
+        }
+        _LEDGER_AGG_STATE.move_to_end(cache_key)
+        while len(_LEDGER_AGG_STATE) > _LEDGER_AGG_MAX_BATCHES:
+            _LEDGER_AGG_STATE.popitem(last=False)
+        return agg
+
+
+def _build_curve_view(curve_raw: list, curve_range: str, now_ts: float) -> tuple:
+    """Slice compact curve tuples by time range (all/24h/7d/30d) and downsample to <= 600 points."""
+    rng = str(curve_range or "all").strip().lower()
+    range_secs = {"24h": 86400.0, "7d": 7.0 * 86400.0, "30d": 30.0 * 86400.0}.get(rng, 0.0)
+    if range_secs > 0.0 and curve_raw:
+        ref_ts = max(now_ts, float(curve_raw[-1][1] or 0.0))
+        cutoff = ref_ts - range_secs
+        sliced = [pt for pt in curve_raw if float(pt[1] or 0.0) >= cutoff]
+    else:
+        rng = "all"
+        sliced = curve_raw
+
+    # Compute peak & max drawdown within the selected curve range (relative to range baseline)
+    base_pnl = 0.0
+    if rng != "all" and sliced:
+        # Baseline is cumulative PnL right before first point in range
+        first_idx = int(sliced[0][0])
+        if first_idx > 1 and (first_idx - 2) < len(curve_raw):
+            base_pnl = float(curve_raw[first_idx - 2][2])
+        else:
+            base_pnl = float(sliced[0][2]) - float(sliced[0][3])
+
+    rng_peak = 0.0
+    rng_dd = 0.0
+    for _, _, cum_p, _ in sliced:
+        rel_p = cum_p - base_pnl
+        if rel_p > rng_peak:
+            rng_peak = rel_p
+        dd_v = rng_peak - rel_p
+        if dd_v > rng_dd:
+            rng_dd = dd_v
+
+    pts = _downsample_curve(sliced, max_points=600)
+    compact = [
+        {
+            "idx": idx,
+            "slug": f"btc-updown-5m-{int(st_t)}" if st_t > 0 else "",
+            "pnl": round(cum_p - base_pnl, 4) if rng != "all" else cum_p,
+            "cum_pnl_total": cum_p,
+            "round_pnl": r_p,
+            "start": st_t,
+        }
+        for idx, st_t, cum_p, r_p in pts
+    ]
+    return rng, compact, round(rng_peak, 4), round(rng_dd, 4), round(base_pnl, 4)
+
+
+def _match_record_filter(rec: dict, ledger_dir: Path, flt: str, today_only: bool, today_cal: str, tz) -> bool:
+    if today_only and today_cal:
+        ts = _num(rec.get("end", rec.get("start")))
+        day_k = datetime.datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d") if ts > 0 else ""
+        if day_k != today_cal:
+            return False
+    if flt == "all":
+        return True
+    fills_c = int(_num(rec.get("fills_count")))
+    pnl = _num(rec.get("net_pnl"))
+    is_traded = bool(rec.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
+    if flt == "traded":
+        return is_traded
+    if flt == "win":
+        return pnl > 1e-6
+    if flt == "loss":
+        return pnl < -1e-6
+    if not is_traded:
+        return False
+    e_mode = rec.get("entry_mode") or _infer_entry_mode(ledger_dir, rec)
+    if e_mode:
+        rec["entry_mode"] = e_mode
+    if flt == "flip":
+        return e_mode == "flip" or (_num(rec.get("pos_up")) > 1e-6 and _num(rec.get("pos_down")) > 1e-6)
+    if flt == "taker":
+        return e_mode in ("taker", "mode_b")
+    if flt == "maker":
+        return e_mode == "maker"
+    return True
+
+
+def _read_records_page_reverse(
+    summary_file: Path,
+    ledger_dir: Path,
+    offset: int = 0,
+    limit: int = 200,
+    flt: str = "all",
+    today_only: bool = False,
+    today_cal: str = "",
+) -> dict:
+    """Stream summary.jsonl backwards in 256KB chunks to serve arbitrary pages across 100k+ rounds in O(1) RAM."""
+    tz = _display_tz()
+    if not summary_file.exists():
+        return {"records": [], "offset": offset, "limit": limit, "has_more": False}
+
+    matched = []
+    skipped = 0
+    has_more = False
+    chunk_size = 262144
+    try:
+        with open(summary_file, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            pos = fh.tell()
+            leftover = b""
+            done = False
+            while pos > 0 and not done:
+                read_sz = min(chunk_size, pos)
+                pos -= read_sz
+                fh.seek(pos)
+                buf = fh.read(read_sz) + leftover
+                lines = buf.split(b"\n")
+                leftover = lines[0] if pos > 0 else b""
+                iter_lines = lines[1:] if pos > 0 else lines
+                for raw_ln in reversed(iter_lines):
+                    if not raw_ln.strip():
+                        continue
+                    try:
+                        rec = json.loads(raw_ln.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                        continue
+                    if not isinstance(rec, dict) or str(rec.get("slug", "")).startswith("test_"):
+                        continue
+                    if not _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz):
+                        continue
+                    if skipped < offset:
+                        skipped += 1
+                        continue
+                    if len(matched) < limit:
+                        if not rec.get("entry_mode"):
+                            em = _infer_entry_mode(ledger_dir, rec)
+                            if em:
+                                rec["entry_mode"] = em
+                        matched.append(rec)
+                    else:
+                        has_more = True
+                        done = True
+                        break
+            if not done and leftover.strip():
+                try:
+                    rec = json.loads(leftover.decode("utf-8"))
+                    if isinstance(rec, dict) and not str(rec.get("slug", "")).startswith("test_"):
+                        if _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz):
+                            if skipped >= offset:
+                                if len(matched) < limit:
+                                    if not rec.get("entry_mode"):
+                                        em = _infer_entry_mode(ledger_dir, rec)
+                                        if em:
+                                            rec["entry_mode"] = em
+                                    matched.append(rec)
+                                else:
+                                    has_more = True
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    pass
+    except OSError:
+        return {"records": [], "offset": offset, "limit": limit, "has_more": False}
+    return {"records": matched, "offset": offset, "limit": limit, "has_more": has_more}
 
 
 def _read_detail(ledger_dir, slug):
@@ -1186,6 +1812,41 @@ class QuantHandler(BaseHTTPRequestHandler):
                 enriched.append(item)
             detail["actions"] = enriched
             self.send_json(detail)
+        elif path == "/api/records":
+            qs = parse_qs(parsed.query)
+            target_batch = qs.get("batch", [config.BATCH_ID])[0]
+            ledger_dir = _resolve_ledger_dir(target_batch)
+            if ledger_dir is None:
+                self.send_json({"error": "Invalid batch"}, status=400)
+                return
+            try:
+                offset = max(0, int(qs.get("offset", ["0"])[0]))
+            except ValueError:
+                offset = 0
+            try:
+                limit = max(20, min(500, int(qs.get("limit", ["200"])[0])))
+            except ValueError:
+                limit = 200
+            flt = str(qs.get("filter", ["all"])[0] or "all").strip().lower()
+            if flt not in ("all", "traded", "win", "loss", "taker", "maker", "flip"):
+                flt = "all"
+            today_only = qs.get("today_only", ["0"])[0] in ("1", "true", "yes")
+            today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")
+            summary_file = ledger_dir / "summary.jsonl"
+            page = _read_records_page_reverse(
+                summary_file,
+                ledger_dir,
+                offset=offset,
+                limit=limit,
+                flt=flt,
+                today_only=today_only,
+                today_cal=today_cal,
+            )
+            page["batch_id"] = target_batch
+            page["filter"] = flt
+            page["today_only"] = today_only
+            page["today_date"] = today_cal
+            self.send_json(page)
         elif path == "/api/history":
             qs = parse_qs(parsed.query)
             target_batch = qs.get("batch", [config.BATCH_ID])[0]
@@ -1202,6 +1863,9 @@ class QuantHandler(BaseHTTPRequestHandler):
                     record_limit = max(20, min(5000, int(raw_limit)))
                 except ValueError:
                     record_limit = 300
+            curve_range = str(qs.get("curve_range", ["all"])[0] or "all").strip().lower()
+            if curve_range not in ("all", "24h", "7d", "30d"):
+                curve_range = "all"
             summary_file = ledger_dir / "summary.jsonl"
             try:
                 st = summary_file.stat()
@@ -1240,7 +1904,13 @@ class QuantHandler(BaseHTTPRequestHandler):
             today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")
             feats = _strategy_features()
             feats_sig = tuple(sorted(feats.items()))
-            hist_cache_key = (target_batch, include_details, record_limit, sum_sig, active_sig, available_batches, today_cal, feats_sig)
+            # Bucket time to 60s for sliding 24h/7d/30d curve windows so cache stays hot
+            now_ref_ts = time.time()
+            range_time_bucket = int(now_ref_ts // 60) if curve_range != "all" else 0
+            hist_cache_key = (
+                target_batch, include_details, record_limit, curve_range, range_time_bucket,
+                sum_sig, active_sig, available_batches, today_cal, feats_sig,
+            )
             if not include_details:
                 with _HISTORY_CACHE_LOCK:
                     cached_pair = _HISTORY_CACHE.get(hist_cache_key)
@@ -1249,269 +1919,8 @@ class QuantHandler(BaseHTTPRequestHandler):
                         self._send_json_bytes(cached_pair[0], gz_body=cached_pair[1])
                         return
 
-            # 静态 summary.jsonl 聚合按 (batch, file_sig, limit, today) 独立缓存，
-            # 避免当前活跃轮次每 1 秒写 live.json 导致 10 万行账本被高频重扫。
-            agg_cache_key = (target_batch, sum_sig, record_limit, today_cal)
-            agg = None
-            with _SUMMARY_AGG_LOCK:
-                agg = _SUMMARY_AGG_CACHE.get(agg_cache_key)
-                if agg is not None:
-                    _SUMMARY_AGG_CACHE.move_to_end(agg_cache_key)
-
-            if agg is None:
-                keep_recent = max(record_limit, 50)
-                recent_buf = deque(maxlen=keep_recent)
-                total_rounds = 0
-                total_pnl = 0.0
-                total_won = 0.0
-                total_lost = 0.0
-                turnover = 0.0
-                wins = 0
-                losses = 0
-                paired_rounds = 0
-                total_fills = 0
-                count = 0
-                running_pnl = 0.0
-                peak_pnl = 0.0
-                max_drawdown = 0.0
-                equity_curve_raw = []
-                regime_stats = {}
-                occurrence = {}
-                brier_model_sum = 0.0
-                brier_market_sum = 0.0
-                brier_count = 0
-                tz = _display_tz()
-                daily_map = {}
-                first_start_ts = 0.0
-                last_end_ts = 0.0
-                exec_breakdown = {
-                    "maker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
-                    "taker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
-                    "flip": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
-                }
-
-                if summary_file.exists():
-                    try:
-                        with open(summary_file, "r", encoding="utf-8") as f:
-                            for line in f:
-                                if not line.strip():
-                                    continue
-                                try:
-                                    w = json.loads(line)
-                                except (json.JSONDecodeError, ValueError):
-                                    continue
-                                if not isinstance(w, dict):
-                                    continue
-                                # Unit-test journals must never be presented as investor returns.
-                                if str(w.get("slug", "")).startswith("test_"):
-                                    continue
-
-                                total_rounds += 1
-                                st_ts = _num(w.get("start"))
-                                if st_ts <= 0:
-                                    _slug_s = str(w.get("slug") or "")
-                                    if _slug_s.rsplit("-", 1)[-1].isdigit():
-                                        st_ts = float(_slug_s.rsplit("-", 1)[-1])
-                                en_ts = _num(w.get("end")) or (st_ts + 300.0 if st_ts > 0 else 0.0)
-                                if st_ts > 0 and (first_start_ts <= 0 or st_ts < first_start_ts):
-                                    first_start_ts = st_ts
-                                if en_ts > last_end_ts:
-                                    last_end_ts = en_ts
-                                recent_buf.append(w)
-                                fills_c = int(_num(w.get("fills_count")))
-                                total_fills += fills_c
-                                pnl = _num(w.get("net_pnl"))
-                                is_traded = bool(w.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
-
-                                raw_reg = w.get("regime") or "unlabeled"
-                                occurrence[raw_reg] = occurrence.get(raw_reg, 0) + 1
-                                bm_v = w.get("brier_model")
-                                bk_v = w.get("brier_market")
-                                if bm_v is not None and bk_v is not None:
-                                    try:
-                                        bm_f = float(bm_v)
-                                        bk_f = float(bk_v)
-                                        if math.isfinite(bm_f) and math.isfinite(bk_f):
-                                            brier_model_sum += bm_f
-                                            brier_market_sum += bk_f
-                                            brier_count += 1
-                                    except (TypeError, ValueError):
-                                        pass
-
-                                if is_traded:
-                                    e_mode = _infer_entry_mode(ledger_dir, w)
-                                    if e_mode:
-                                        w["entry_mode"] = e_mode
-                                        eb_key = "taker" if e_mode == "mode_b" else e_mode
-                                        eb = exec_breakdown.get(eb_key)
-                                        if eb is not None:
-                                            eb["count"] += 1
-                                            eb["pnl"] = round(eb["pnl"] + pnl, 4)
-                                            if pnl > 1e-9:
-                                                eb["wins"] += 1
-                                            elif pnl < -1e-9:
-                                                eb["losses"] += 1
-                                    count += 1
-                                    total_pnl += pnl
-                                    running_pnl += pnl
-                                    if running_pnl > peak_pnl:
-                                        peak_pnl = running_pnl
-                                    dd_now = peak_pnl - running_pnl
-                                    if dd_now > max_drawdown:
-                                        max_drawdown = dd_now
-                                    turnover += _num(w.get("total_cost"))
-                                    if pnl > 1e-9:
-                                        total_won += pnl
-                                        wins += 1
-                                    elif pnl < -1e-9:
-                                        total_lost += abs(pnl)
-                                        losses += 1
-                                    if _num(w.get("pos_up")) > 1e-6 and _num(w.get("pos_down")) > 1e-6:
-                                        paired_rounds += 1
-
-                                    equity_curve_raw.append((
-                                        count,
-                                        w.get("slug"),
-                                        round(running_pnl, 4),
-                                        round(pnl, 4),
-                                        _num(w.get("start")),
-                                    ))
-
-                                    ts = _num(w.get("end", w.get("start")))
-                                    day_k = datetime.datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d") if ts > 0 else today_cal
-                                    b_day = daily_map.setdefault(day_k, {"date": day_k, "pnl": 0.0, "traded": 0, "wins": 0, "losses": 0})
-                                    b_day["pnl"] = round(b_day["pnl"] + pnl, 4)
-                                    b_day["traded"] += 1
-                                    if pnl > 1e-9:
-                                        b_day["wins"] += 1
-                                    elif pnl < -1e-9:
-                                        b_day["losses"] += 1
-
-                                    # Welford online mean/variance for O(1) memory regime attribution
-                                    reg = raw_reg if w.get("regime_source") == "entry_time" else "legacy"
-                                    bucket = regime_stats.setdefault(reg, {
-                                        "rounds": 0, "traded": 0, "wins": 0, "losses": 0, "flats": 0,
-                                        "net_pnl": 0.0, "_n": 0, "_mean": 0.0, "_m2": 0.0,
-                                    })
-                                    bucket["traded"] += 1
-                                    bucket["net_pnl"] = round(bucket["net_pnl"] + pnl, 4)
-                                    if pnl > 1e-9:
-                                        bucket["wins"] += 1
-                                    elif pnl < -1e-9:
-                                        bucket["losses"] += 1
-                                    else:
-                                        bucket["flats"] += 1
-                                    n_cur = bucket["_n"] + 1
-                                    delta = pnl - bucket["_mean"]
-                                    new_mean = bucket["_mean"] + delta / n_cur
-                                    bucket["_n"] = n_cur
-                                    bucket["_mean"] = new_mean
-                                    bucket["_m2"] += delta * (pnl - new_mean)
-                    except OSError:
-                        pass
-
-                flats = count - wins - losses
-
-                for reg, r_cnt in occurrence.items():
-                    regime_stats.setdefault(reg, {
-                        "rounds": 0, "traded": 0, "wins": 0, "losses": 0, "flats": 0,
-                        "net_pnl": 0.0, "_n": 0, "_mean": 0.0, "_m2": 0.0,
-                    })["rounds"] = r_cnt
-
-                if "legacy" in regime_stats:
-                    regime_stats["legacy"]["rounds"] = regime_stats["legacy"]["traded"]
-
-                for bucket in regime_stats.values():
-                    n = bucket.pop("_n", 0)
-                    mean = bucket.pop("_mean", 0.0)
-                    m2 = bucket.pop("_m2", 0.0)
-                    if n:
-                        var = (m2 / (n - 1)) if n > 1 else 0.0
-                        sd = math.sqrt(max(0.0, var))
-                        se = sd / math.sqrt(n) if n else 0.0
-                        bucket["mean"] = round(mean, 4)
-                        bucket["sd"] = round(sd, 4)
-                        bucket["ci_low"] = round(mean - 1.96 * se, 4)
-                        bucket["ci_high"] = round(mean + 1.96 * se, 4)
-                        bucket["t_stat"] = round(mean / se, 2) if se else 0.0
-                    else:
-                        bucket["mean"] = bucket["sd"] = 0.0
-                        bucket["ci_low"] = bucket["ci_high"] = 0.0
-                        bucket["t_stat"] = 0.0
-                    bucket["sample_ok"] = n >= ATTRIBUTION_MIN_SAMPLES
-
-                rev_recent = list(reversed(recent_buf))
-                daily_summary = [daily_map[k] for k in sorted(daily_map.keys(), reverse=True)[:14]]
-                today_bucket = daily_map.get(today_cal, {"pnl": 0.0, "traded": 0, "wins": 0, "losses": 0})
-                curve_pts = _downsample_curve(equity_curve_raw, max_points=600)
-                curve_compact = [
-                    {"idx": idx, "slug": s, "pnl": cum_p, "round_pnl": r_p, "start": st_t}
-                    for idx, s, cum_p, r_p, st_t in curve_pts
-                ]
-                base_rounds_50 = [_public_round(w, {}) for w in rev_recent[:50]]
-                # 线性回归斜率评估收益是否持续向上（包含初始起点 (0, 0) 与所有已成交累计净值点）
-                trend_slope = 0.0
-                pnl_trend = "pending"
-                if count >= 3 and equity_curve_raw:
-                    xs = [0.0] + [float(i + 1) for i in range(len(equity_curve_raw))]
-                    ys = [0.0] + [float(pt[2]) for pt in equity_curve_raw]
-                    n_pts = len(xs)
-                    mx = sum(xs) / n_pts
-                    my = sum(ys) / n_pts
-                    denom = sum((x - mx) ** 2 for x in xs)
-                    if denom > 1e-9:
-                        trend_slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
-                    if trend_slope > 0.08 and total_pnl > 0:
-                        pnl_trend = "up"
-                    elif trend_slope < -0.08 and total_pnl < 0:
-                        pnl_trend = "down"
-                    else:
-                        pnl_trend = "flat"
-
-                agg = {
-                    "total_rounds": total_rounds,
-                    "first_start_ts": first_start_ts,
-                    "last_end_ts": last_end_ts,
-                    "trend_slope": round(trend_slope, 4),
-                    "pnl_trend": pnl_trend,
-                    "total_pnl": total_pnl,
-                    "total_won": total_won,
-                    "total_lost": total_lost,
-                    "turnover": turnover,
-                    "wins": wins,
-                    "losses": losses,
-                    "flats": flats,
-                    "paired_rounds": paired_rounds,
-                    "total_fills": total_fills,
-                    "peak_pnl": peak_pnl,
-                    "max_drawdown": max_drawdown,
-                    "count": count,
-                    "regime_stats": regime_stats,
-                    "rev_recent": rev_recent,
-                    "page_records": rev_recent[:record_limit],
-                    "base_rounds_50": base_rounds_50,
-                    "daily_summary": daily_summary,
-                    "today_bucket": today_bucket,
-                    "curve_compact": curve_compact,
-                    "brier_count": brier_count,
-                    "brier_model": round(brier_model_sum / brier_count, 5) if brier_count > 0 else None,
-                    "brier_market": round(brier_market_sum / brier_count, 5) if brier_count > 0 else None,
-                    "execution_breakdown": {
-                        k: {
-                            "count": v["count"],
-                            "wins": v["wins"],
-                            "losses": v["losses"],
-                            "win_rate": round((v["wins"] / (v["wins"] + v["losses"])) * 100.0, 1) if (v["wins"] + v["losses"]) > 0 else 0.0,
-                            "pnl": round(v["pnl"], 4),
-                        }
-                        for k, v in exec_breakdown.items()
-                    },
-                }
-                with _SUMMARY_AGG_LOCK:
-                    _SUMMARY_AGG_CACHE[agg_cache_key] = agg
-                    _SUMMARY_AGG_CACHE.move_to_end(agg_cache_key)
-                    while len(_SUMMARY_AGG_CACHE) > _SUMMARY_AGG_MAX_ENTRIES:
-                        _SUMMARY_AGG_CACHE.popitem(last=False)
+            # 增量聚合（纯追加 O(1) 读尾 / 尾部对账 128KB 断点重扫），避免 1 年 10 万行反复全扫与 OOM
+            agg = _get_or_update_ledger_agg(target_batch, ledger_dir, summary_file, sum_sig, today_cal)
 
             total_rounds = agg["total_rounds"]
             total_pnl = agg["total_pnl"]
@@ -1529,8 +1938,15 @@ class QuantHandler(BaseHTTPRequestHandler):
             regime_stats = agg["regime_stats"]
             daily_summary = agg["daily_summary"]
             today_bucket = agg["today_bucket"]
-            page_records = agg["page_records"]
-            curve_compact = agg["curve_compact"]
+            if record_limit <= len(agg["rev_recent"]):
+                page_records = agg["rev_recent"][:record_limit]
+            else:
+                page_records = _read_records_page_reverse(
+                    summary_file, ledger_dir, offset=0, limit=record_limit, flt="all", today_only=False, today_cal=today_cal
+                )["records"]
+            eff_range, curve_compact, curve_peak_pnl, curve_max_dd, curve_base_pnl = _build_curve_view(
+                agg["equity_curve_raw"], curve_range, now_ref_ts
+            )
             today_key = today_cal
 
             if include_details:
@@ -1557,7 +1973,6 @@ class QuantHandler(BaseHTTPRequestHandler):
             exp_start_ts = float(agg.get("first_start_ts") or 0.0)
             if exp_start_ts <= 0 and active:
                 exp_start_ts = _num(active.get("start"))
-            now_ref_ts = time.time()
             if exp_start_ts > 0:
                 end_ref_ts = now_ref_ts if (active and active.get("slug")) else max(float(agg.get("last_end_ts") or 0.0), exp_start_ts)
                 elapsed_s = max(0.0, end_ref_ts - exp_start_ts)
@@ -1593,6 +2008,10 @@ class QuantHandler(BaseHTTPRequestHandler):
                 "total_pnl": round(total_pnl, 4),
                 "peak_pnl": round(peak_pnl, 4),
                 "max_drawdown": round(max_drawdown, 4),
+                "curve_range": eff_range,
+                "curve_peak_pnl": curve_peak_pnl,
+                "curve_max_drawdown": curve_max_dd,
+                "curve_base_pnl": curve_base_pnl,
                 "total_won": round(total_won, 4),
                 "total_lost": round(total_lost, 4),
                 "today_date": today_key,
