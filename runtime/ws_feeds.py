@@ -392,6 +392,8 @@ class BinanceSpotWSClient(_BaseWSClient):
                         _ws_ping_rtt_loop(ws, _on_rtt, interval_s=5.0)
                     )
                     last_activity_t = time.monotonic()
+                    last_price_t = last_activity_t
+                    price_idle_s = max(self.idle_reconnect_s, 12.0)
                     prev_hb_t = self._last_heartbeat_t
                     try:
                         while self.running and not self._reconnect_flag:
@@ -407,14 +409,22 @@ class BinanceSpotWSClient(_BaseWSClient):
                                 except Exception:
                                     accepted = False
 
+                            now_mono_loop = time.monotonic()
                             hb_advanced = self._last_heartbeat_t > prev_hb_t
                             if hb_advanced:
                                 prev_hb_t = self._last_heartbeat_t
-                            if accepted or hb_advanced:
-                                last_activity_t = time.monotonic()
-                                if accepted and consec_fails > 0 and (last_activity_t - connected_at) >= 30.0:
+                            if accepted:
+                                last_price_t = now_mono_loop
+                                last_activity_t = now_mono_loop
+                                if consec_fails > 0 and (now_mono_loop - connected_at) >= 30.0:
                                     consec_fails = 0
-                            elif (time.monotonic() - last_activity_t) >= self.idle_reconnect_s:
+                            elif hb_advanced:
+                                last_activity_t = now_mono_loop
+                            if (now_mono_loop - last_price_t) >= price_idle_s:
+                                raise TimeoutError(
+                                    f"BinanceSpotWS price watchdog: no ticker price for {price_idle_s:.1f}s"
+                                )
+                            if (now_mono_loop - last_activity_t) >= self.idle_reconnect_s:
                                 raise TimeoutError(
                                     f"BinanceSpotWS idle watchdog: no tickers for {self.idle_reconnect_s:.1f}s"
                                 )
@@ -788,6 +798,7 @@ class PolymarketBookWSClient(_BaseWSClient):
         max_age_s: float = 3.0,
         now: Optional[float] = None,
         require_recent_msg: bool = False,
+        min_source_t: Optional[float] = None,
     ) -> Optional[OrderBook]:
         """Build a sorted OrderBook snapshot from WS memory if fresh, else None.
 
@@ -795,8 +806,8 @@ class PolymarketBookWSClient(_BaseWSClient):
         traffic (or RFC 6455 pong keepalives) within `idle_reconnect_s`, an
         unchanged quiet book is still live: its `received_at` is stamped at
         `now`. Callers performing delayed IOC verification can pass
-        `require_recent_msg=True` to require a recent book message within
-        `max_age_s` or else fall back to HTTP REST.
+        `require_recent_msg=True` and/or `min_source_t` to require a fresh
+        post-submit book message or else fall back / reject honestly.
         """
         t = time.time() if now is None else float(now)
         with self._lock:
@@ -804,6 +815,8 @@ class PolymarketBookWSClient(_BaseWSClient):
             if not st or not st.get("ready"):
                 return None
             src_t = float(st.get("t", 0.0))
+            if min_source_t is not None and src_t < float(min_source_t) - 1e-6:
+                return None
             if self.connected:
                 if require_recent_msg:
                     # Validate freshness of THIS specific token, not unrelated prewarmed tokens
@@ -933,7 +946,7 @@ class PolymarketBookWSClient(_BaseWSClient):
                                         st = self._books.get(aid)
                                         if not st or not st.get("ready"):
                                             self._schedule_token_resubscribe_locked(
-                                                aid, now_wall, allow_reconnect_escalation=False
+                                                aid, now_wall, allow_reconnect_escalation=(sub_age >= 30.0)
                                             )
                                     if self._pending_resub_tokens:
                                         resub_tokens.extend(t for t in self._pending_resub_tokens if t not in resub_tokens)

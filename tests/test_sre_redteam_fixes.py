@@ -1069,6 +1069,149 @@ class TestAudit2026ScientificIntegrityFixes(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_audit_v35_final_integrity_fixes(self):
+        """验证 v3.5 终检修复：自动切路由、TWAP 断流守卫、防旧盘口回退、禁用态跨日重置、等长改判缓存一致性与反手基差门控。"""
+        from concurrent.futures import ThreadPoolExecutor
+        from core.circuit_breaker import CircuitBreaker
+        from core.policy import plan_decision
+        from core.types import Position
+        from runtime.market_feed import MarketFeed
+        from runtime.trade_stream import TradeStreamClient
+        from web import server as web_server
+
+        # 1. MarketFeed._mark_poly_fail 连续失败 4 次后必须真正执行 reprobe_connectivity（不被自己 30s 冷却拦截）
+        with patch.object(MarketFeed, "_test_connectivity", return_value=None):
+            feed = MarketFeed(proxy="")
+        try:
+            probed = threading.Event()
+            with patch.object(feed, "_test_connectivity", side_effect=lambda: probed.set()):
+                class _FailSess:
+                    proxies = {}
+                    def get(self, *a, **k):
+                        raise ConnectionError("down")
+                feed._last_reprobe_t = 0.0
+                feed._last_reprobe_submit_t = 0.0
+                for _ in range(4):
+                    feed._fetch_order_book_raw("tok_1", sess=_FailSess(), max_attempts=1)
+                self.assertTrue(probed.wait(timeout=2.0), "_mark_poly_fail must not self-block reprobe_connectivity")
+        finally:
+            feed.close()
+
+        # 2. Chainlink 60s TWAP 梯形积分存在 >12s 断流缺口时必须返回 None，拒绝线性插值污染
+        ts_c = TradeStreamClient(proxy=None)
+        ts_c.connected = True
+        now_t = 1800000200.0
+        ts_c._chainlink_btc_recv_t = now_t
+        ts_c._chainlink_btc_oracle_t = now_t
+        ts_c._chainlink_btc_buf.extend([
+            (now_t - 59.0, 65000.0),
+            (now_t - 58.0, 65001.0),
+            # 50s 断流缺口
+            (now_t - 4.0, 65300.0),
+            (now_t - 2.0, 65305.0),
+            (now_t, 65310.0),
+        ])
+        self.assertIsNone(ts_c.get_chainlink_btc_twap_60s(now=now_t), "60s TWAP must reject >12s outage gap")
+
+        # 3. PolyBook WS get_order_book(min_source_t=...) 拒绝返回发单前的旧盘口
+        bws = PolymarketBookWSClient(proxy=None)
+        bws.connected = True
+        bws._last_ws_msg_t = now_t
+        bws._books["tok_u"] = {
+            "bids": {0.50: 20.0}, "asks": {0.52: 20.0},
+            "last_trade": None, "t": now_t - 0.5, "ready": True, "dirty": True,
+        }
+        self.assertIsNone(
+            bws.get_order_book("tok_u", max_age_s=1.5, now=now_t, require_recent_msg=True, min_source_t=now_t - 0.2),
+            "WS fallback must reject pre-submit snapshot",
+        )
+        self.assertIsNotNone(
+            bws.get_order_book("tok_u", max_age_s=1.5, now=now_t, require_recent_msg=True, min_source_t=now_t - 0.8),
+        )
+
+        # 4. CircuitBreaker 禁用状态下跨日 get_status 仍必须清零昨日 daily_pnl
+        cb = CircuitBreaker(max_daily_drawdown_usd=100.0, enabled=False)
+        day1_ts = 1767225600.0  # 2026-01-01T00:00:00Z
+        day2_ts = day1_ts + 86400.0 + 3600.0
+        cb.record_round_result(-3.5, traded=True, ts=day1_ts)
+        st_day2 = cb.get_status(ts=day2_ts)
+        self.assertAlmostEqual(st_day2["daily_pnl"], 0.0, places=4)
+        self.assertAlmostEqual(st_day2["daily_drawdown"], 0.0, places=4)
+
+        # 5. 反转调仓在 REQUIRE_STRIKE_AND_BASIS=True 且 BASIS_READY=False 时禁止误触发；BASIS_READY=True 时正常触发
+        params_flip_off = dict(
+            config.PARAMS,
+            ENABLE_REVERSAL_FLIP=True,
+            REQUIRE_STRIKE_AND_BASIS=True,
+            BASIS_READY=False,
+            AVAILABLE_CAPITAL=100.0,
+            COMMITTED_WINDOW_COST=2.5,
+            HELD_LEG_COST=2.5,
+            FLIPS_USED=0,
+        )
+        d_flip_off = plan_decision(
+            Position(5.0, 2.5), Position(0.0, 0.0),
+            _book(0.38, 0.40, t=now_t), _book(0.58, 0.60, t=now_t),
+            SpotState(timestamp=now_t, price=64900.0, open_price=65000.0, realized_vol_bps=14.0),
+            tau_s=120.0, params=params_flip_off, p_fair=0.25, entries_count=1,
+        )
+        self.assertEqual(d_flip_off.action, "wait", "Flip must not fire while BASIS_READY=False")
+        params_flip_on = dict(params_flip_off, BASIS_READY=True)
+        d_flip_on = plan_decision(
+            Position(5.0, 2.5), Position(0.0, 0.0),
+            _book(0.38, 0.40, t=now_t), _book(0.58, 0.60, t=now_t),
+            SpotState(timestamp=now_t, price=64900.0, open_price=65000.0, realized_vol_bps=14.0),
+            tau_s=120.0, params=params_flip_on, p_fair=0.25, entries_count=1,
+        )
+        self.assertEqual(d_flip_on.action, "taker_buy")
+        self.assertEqual(d_flip_on.side, "Down")
+
+        # 6. web/server.py 增量聚合：原子替换等字节数改写历史行（换 inode）必须准确重算，且 OSError 不污染缓存
+        tmp = Path(tempfile.mkdtemp(prefix="pm_web_ino_"))
+        try:
+            sfile = tmp / "summary.jsonl"
+            rows = []
+            for i in range(60):  # > 12KB，让中间行落在 head(4KB) 与 tail(4KB) 之外
+                rows.append({
+                    "slug": f"btc-updown-5m-{1800000000 + i * 300}",
+                    "start": 1800000000 + i * 300,
+                    "end": 1800000300 + i * 300,
+                    "winner": "Up",
+                    "net_pnl": 1.25 if i == 30 else 0.0,
+                    "total_cost": 2.5 if i == 30 else 0.0,
+                    "proceeds": 3.75 if i == 30 else 0.0,
+                    "pos_up": 5.0 if i == 30 else 0.0,
+                    "pos_down": 0.0,
+                    "traded": i == 30,
+                    "fills_count": 1 if i == 30 else 0,
+                    "open_px": 65000.0,
+                    "close_px": 65050.0,
+                    "batch_id": "v3.5",
+                })
+            raw1 = "\n".join(json.dumps(r) for r in rows) + "\n"
+            sfile.write_text(raw1, encoding="utf-8")
+            web_server._LEDGER_AGG_STATE.clear()
+            st1 = sfile.stat()
+            agg1 = web_server._get_or_update_ledger_agg("v3.5", tmp, sfile, (st1.st_mtime_ns, st1.st_size, getattr(st1, "st_ino", 0)), "2026-11-28")
+            self.assertAlmostEqual(agg1["total_pnl"], 1.25, places=4)
+
+            # 精确等字节数原子替换中间第 30 行（+1.25 -> -2.5，调整 proceeds 长度使文件总字节数完全相同）
+            rows[30]["net_pnl"] = -2.5
+            rows[30]["proceeds"] = 0.0
+            raw2 = "\n".join(json.dumps(r) for r in rows) + "\n"
+            self.assertEqual(len(raw1.encode("utf-8")), len(raw2.encode("utf-8")) + 1)
+            rows[30]["net_pnl"] = -2.55  # 精确与 +1.25 及 3.75->0.0 匹配总字节数
+            raw2 = "\n".join(json.dumps(r) for r in rows) + "\n"
+            self.assertEqual(len(raw1.encode("utf-8")), len(raw2.encode("utf-8")))
+            tmp_new = tmp / "summary.jsonl.new"
+            tmp_new.write_text(raw2, encoding="utf-8")
+            tmp_new.replace(sfile)
+            st2 = sfile.stat()
+            agg2 = web_server._get_or_update_ledger_agg("v3.5", tmp, sfile, (st2.st_mtime_ns, st2.st_size, getattr(st2, "st_ino", 0)), "2026-11-28")
+            self.assertAlmostEqual(agg2["total_pnl"], -2.55, places=4, msg="Equal-length atomic replace must not be skipped by append fast-path")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

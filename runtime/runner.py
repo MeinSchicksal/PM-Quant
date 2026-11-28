@@ -230,6 +230,7 @@ class PaperRunner:
         self.working_orders = []
         self.pending_cancels = []
         self.pending_takers = []
+        self._last_taker_reject_t = 0.0
         self.last_record = {}
         self.fills = []
         self.decisions = []
@@ -359,6 +360,7 @@ class PaperRunner:
         self.working_orders = []
         self.pending_cancels = []
         self.pending_takers = []
+        self._last_taker_reject_t = 0.0
         self.last_record = {}
         self.fills = []
         self.decisions = []
@@ -909,6 +911,7 @@ class PaperRunner:
                     "reason": "insufficient visible book depth"
                 })
         else:
+            self._last_taker_reject_t = float(now)
             self.actions.append({
                 "t": round(now, 2), "action": "taker_reject", "side": action.side,
                 "requested": round(want, 4),
@@ -1116,62 +1119,68 @@ class PaperRunner:
             if len(bin_60s_pts) >= 5 and pts_span >= min_basis_span:
                 w_sum = 0.0
                 dt_sum = 0.0
+                max_gap_s = 12.0 if not replay_mode else 60.0
+                has_big_gap = False
                 for i in range(1, len(bin_60s_pts)):
                     dt = bin_60s_pts[i][0] - bin_60s_pts[i - 1][0]
+                    if dt > max_gap_s:
+                        has_big_gap = True
+                        break
                     if dt > 0.0:
                         w_sum += 0.5 * (bin_60s_pts[i - 1][1] + bin_60s_pts[i][1]) * dt
                         dt_sum += dt
-                bin_60s_avg = (w_sum / dt_sum) if dt_sum > 1e-6 else (sum(p for _, p in bin_60s_pts) / len(bin_60s_pts))
-                inst_basis = bin_60s_avg - float(poly_spot)
-                if math.isfinite(inst_basis):
-                    if self._basis_ema is None:
-                        self._basis_ema = inst_basis
-                        self._last_basis_dev_usd = 0.0
-                        self._basis_anomaly_active = False
-                        self._basis_recover_since = None
-                    else:
-                        # v3.4: Detect sudden spot-vs-Chainlink basis desync before Huber-clipping
-                        raw_dev = abs(inst_basis - self._basis_ema)
-                        self._last_basis_dev_usd = round(raw_dev, 2)
-                        b_max = float(config.PARAMS.get("BASIS_ANOMALY_MAX_USD", 0.0) or 0.0)
-                        b_rec = float(config.PARAMS.get("BASIS_ANOMALY_RECOVER_USD", 50.0) or 50.0)
-                        b_rec_s = float(config.PARAMS.get("BASIS_ANOMALY_RECOVER_S", 5.0) or 5.0)
-                        if self._basis_sample_count >= 10 and b_max > 0.0:
-                            if raw_dev > b_max:
-                                self._basis_anomaly_active = True
-                                self._basis_recover_since = None
-                            elif self._basis_anomaly_active:
-                                if raw_dev <= b_rec:
-                                    if self._basis_recover_since is None:
-                                        self._basis_recover_since = now
-                                    elif (now - self._basis_recover_since) >= b_rec_s:
-                                        self._basis_anomaly_active = False
-                                        self._basis_recover_since = None
-                                else:
-                                    self._basis_recover_since = None
-                        elif b_max <= 0.0:
+                if not has_big_gap and dt_sum >= min_basis_span - 1e-6:
+                    bin_60s_avg = (w_sum / dt_sum) if dt_sum > 1e-6 else (sum(p for _, p in bin_60s_pts) / len(bin_60s_pts))
+                    inst_basis = bin_60s_avg - float(poly_spot)
+                    if math.isfinite(inst_basis):
+                        if self._basis_ema is None:
+                            self._basis_ema = inst_basis
+                            self._last_basis_dev_usd = 0.0
                             self._basis_anomaly_active = False
                             self._basis_recover_since = None
+                        else:
+                            # v3.4: Detect sudden spot-vs-Chainlink basis desync before Huber-clipping
+                            raw_dev = abs(inst_basis - self._basis_ema)
+                            self._last_basis_dev_usd = round(raw_dev, 2)
+                            b_max = float(config.PARAMS.get("BASIS_ANOMALY_MAX_USD", 0.0) or 0.0)
+                            b_rec = float(config.PARAMS.get("BASIS_ANOMALY_RECOVER_USD", 50.0) or 50.0)
+                            b_rec_s = float(config.PARAMS.get("BASIS_ANOMALY_RECOVER_S", 5.0) or 5.0)
+                            if self._basis_sample_count >= 10 and b_max > 0.0:
+                                if raw_dev > b_max:
+                                    self._basis_anomaly_active = True
+                                    self._basis_recover_since = None
+                                elif self._basis_anomaly_active:
+                                    if raw_dev <= b_rec:
+                                        if self._basis_recover_since is None:
+                                            self._basis_recover_since = now
+                                        elif (now - self._basis_recover_since) >= b_rec_s:
+                                            self._basis_anomaly_active = False
+                                            self._basis_recover_since = None
+                                    else:
+                                        self._basis_recover_since = None
+                            elif b_max <= 0.0:
+                                self._basis_anomaly_active = False
+                                self._basis_recover_since = None
 
-                        # Huber-clip single-sample basis jump once warmed up + slow low-pass EMA
-                        # so 60s V-shaped pullbacks do not jerk the exchange basis estimate.
-                        # CRITICAL: Freeze _basis_ema while basis anomaly is active (or just tripped)
-                        # so corrupted feed samples cannot drag _basis_ema toward the bad value and
-                        # cause a false auto-recovery.
-                        if not self._basis_anomaly_active:
-                            sample = inst_basis
-                            if self._basis_sample_count >= 10:
-                                delta = max(-35.0, min(35.0, inst_basis - self._basis_ema))
-                                sample = self._basis_ema + delta
-                            alpha = 0.03 if self._basis_sample_count >= 10 else 0.15
-                            self._basis_ema = (1.0 - alpha) * self._basis_ema + alpha * sample
-                            self._basis_sample_count += 1
-                    self._basis_updated_t = now
-                    if self._basis_sample_count == 0:
-                        self._basis_sample_count = 1
-                    self._last_basis_poly_px = float(poly_spot)
-                    if poly_spot_ts is not None and float(poly_spot_ts) > 0.0:
-                        self._last_basis_poly_t = float(poly_spot_ts)
+                            # Huber-clip single-sample basis jump once warmed up + slow low-pass EMA
+                            # so 60s V-shaped pullbacks do not jerk the exchange basis estimate.
+                            # CRITICAL: Freeze _basis_ema while basis anomaly is active (or just tripped)
+                            # so corrupted feed samples cannot drag _basis_ema toward the bad value and
+                            # cause a false auto-recovery.
+                            if not self._basis_anomaly_active:
+                                sample = inst_basis
+                                if self._basis_sample_count >= 10:
+                                    delta = max(-35.0, min(35.0, inst_basis - self._basis_ema))
+                                    sample = self._basis_ema + delta
+                                alpha = 0.03 if self._basis_sample_count >= 10 else 0.15
+                                self._basis_ema = (1.0 - alpha) * self._basis_ema + alpha * sample
+                                self._basis_sample_count += 1
+                        self._basis_updated_t = now
+                        if self._basis_sample_count == 0:
+                            self._basis_sample_count = 1
+                        self._last_basis_poly_px = float(poly_spot)
+                        if poly_spot_ts is not None and float(poly_spot_ts) > 0.0:
+                            self._last_basis_poly_t = float(poly_spot_ts)
 
         basis_max_age = float(config.PARAMS.get("BASIS_MAX_AGE_S", 120.0))
         if self._basis_ema is not None and (now - self._basis_updated_t) > basis_max_age:
@@ -1198,10 +1207,13 @@ class PaperRunner:
                     # Time-weighted trapezoidal average eliminates 10Hz/2Hz variable-cadence sampling bias
                     weighted_sum = 0.0
                     total_dt = 0.0
+                    max_twap_gap = 12.0 if not replay_mode else 60.0
                     for i in range(1, len(realized_pts)):
                         t_prev, v_prev = realized_pts[i - 1]
                         t_curr, v_curr = realized_pts[i]
                         dt = t_curr - t_prev
+                        if dt > max_twap_gap:
+                            continue
                         if dt > 0.0:
                             weighted_sum += 0.5 * (v_prev + v_curr) * dt
                             total_dt += dt
@@ -1640,6 +1652,12 @@ class PaperRunner:
                 reason="在途 Taker IOC 传输中，等待交易所撮合",
                 urgent_cancel=pt_urgent,
             )
+        elif (
+            async_taker_delay
+            and float(getattr(self, "_last_taker_reject_t", 0.0) or 0.0) > 0.0
+            and (now - float(getattr(self, "_last_taker_reject_t", 0.0) or 0.0)) < float(config.PARAMS.get("TAKER_REJECT_COOLDOWN_S", 0.5))
+        ):
+            decision = Decision(action="wait", reason="Taker IOC 拒单短暂冷却中，防连续滑点重试")
         elif is_deadman_active:
             decision = Decision(action="wait", reason=f"Dead-man switch active: {deadman_reason}")
         else:
@@ -2040,6 +2058,8 @@ class PaperRunner:
                 dt_sum = 0.0
                 for i in range(1, len(pts)):
                     dt = pts[i][0] - pts[i - 1][0]
+                    if dt > 12.0:
+                        continue
                     if dt > 0.0:
                         w_sum += 0.5 * (pts[i - 1][1] + pts[i][1]) * dt
                         dt_sum += dt
@@ -2238,6 +2258,7 @@ class PaperRunner:
         self.working_orders = []
         self.pending_cancels = []
         self.pending_takers = []
+        self._last_taker_reject_t = 0.0
 
     def _compute_same_chain_abs_move(self, close_px: float, winner_source: str) -> float:
         """Compute prior-round move magnitude without mixing Binance spot and Chainlink strike."""

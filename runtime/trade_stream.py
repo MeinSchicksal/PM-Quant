@@ -129,12 +129,15 @@ class TradeStreamClient(_BaseWSClient):
             return None
         w_sum = 0.0
         dt_sum = 0.0
+        max_gap_s = 12.0
         for i in range(1, len(pts)):
             dt = pts[i][0] - pts[i - 1][0]
+            if dt > max_gap_s:
+                return None
             if dt > 0.0:
                 w_sum += 0.5 * (pts[i - 1][1] + pts[i][1]) * dt
                 dt_sum += dt
-        if dt_sum <= 1e-6:
+        if dt_sum < float(min_span_s) - 1e-6 or dt_sum <= 1e-6:
             return None
         twap_60s = w_sum / dt_sum
         return (float(twap_60s), float(recv_t), float(oracle_t), int(cnt), int(tot_b))
@@ -182,8 +185,11 @@ class TradeStreamClient(_BaseWSClient):
             return float(pts[0][1]) if elapsed < 10.0 else None
         w_sum = 0.0
         dt_sum = 0.0
+        max_gap_s = 12.0
         for i in range(1, len(pts)):
             dt = pts[i][0] - pts[i - 1][0]
+            if dt > max_gap_s:
+                continue
             if dt > 0.0:
                 w_sum += 0.5 * (pts[i - 1][1] + pts[i][1]) * dt
                 dt_sum += dt

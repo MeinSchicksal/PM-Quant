@@ -568,14 +568,17 @@ def _cleanup_old_data_locked(
             cur_data_mb = max(0.0, cur_data_mb - sz / (1024.0 * 1024.0))
             disk_m = _read_disk_metrics(anchor, freed_bytes=freed_bytes if (dry_run or disk_usage_fn) else 0, disk_usage_fn=disk_usage_fn)
 
-        # 2b. If still under pressure, evict oldest runtime logs
+        # 2b. If still under pressure, evict oldest inactive runtime logs (protect active logs written in last 10m)
         if _is_under_pressure(disk_m, cur_data_mb, use_soft=True) and g_dir.exists():
+            active_log_cutoff = now - 600.0
             log_candidates = []
             for lf in g_dir.iterdir():
                 if lf in deleted_paths or not lf.is_file() or lf.name == ".gitkeep":
                     continue
                 try:
                     st = lf.stat()
+                    if st.st_mtime >= active_log_cutoff:
+                        continue
                     log_candidates.append((st.st_mtime, st.st_size, lf))
                 except OSError:
                     continue

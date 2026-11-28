@@ -270,16 +270,19 @@ def replay_window(
         t_from: float,
         t_to: float,
     ) -> Optional[OrderBook]:
-        """扣减 (t_from, t_to] 在途期间市场上已发生的同侧同价位成交深度，防吃已被抢走的幽灵卖盘。"""
+        """仅扣减 (max(t_from, bk.source_t), t_to] 间未被快照吸收的主动 BUY 成交深度，防重复扣减与误扣 SELL 砸盘。"""
         if bk is None or not bk.asks or t_to <= t_from:
             return bk
+        eff_from = max(float(t_from), float(getattr(bk, "source_t", 0.0) or 0.0))
+        if t_to <= eff_from + 1e-9:
+            return bk
         consumed: Dict[float, float] = {}
-        # 从当前游标附近回扫覆盖 (t_from, t_to] 的真实逐笔成交
+        # 从当前游标附近回扫覆盖 (eff_from, t_to] 的真实逐笔主动买单成交
         j = min(it, len(trades))
         while j > 0:
             tr_prev = trades[j - 1]
             tr_t_prev = float(tr_prev.get("received_at") or tr_prev.get("timestamp") or 0.0)
-            if tr_t_prev <= t_from:
+            if tr_t_prev <= eff_from:
                 break
             j -= 1
         while j < len(trades):
@@ -287,7 +290,8 @@ def replay_window(
             tr_t = float(tr.get("received_at") or tr.get("timestamp") or 0.0)
             if tr_t > t_to:
                 break
-            if tr_t > t_from and tr.get("outcome") == side_label:
+            tr_side = str(tr.get("side") or "").upper()
+            if tr_t > eff_from and tr.get("outcome") == side_label and tr_side != "SELL":
                 p_key = round(float(tr.get("price", 0.0) or 0.0), 4)
                 consumed[p_key] = consumed.get(p_key, 0.0) + float(tr.get("size", 0.0) or 0.0)
             j += 1
@@ -530,7 +534,19 @@ def run_replay(
         if overrides:
             eff_overrides.update(overrides)
         with overridden_params(eff_overrides):
-            for date_dir in _market_date_dirs():
+            date_dirs = _market_date_dirs()
+            date_names = {d.name for d in date_dirs}
+            carry_over: Dict[str, Dict[str, Any]] = {}
+            replayed_slugs: set = set()
+
+            def _utc_day_of_slug(s: str) -> str:
+                st_ts = _slug_start(s)
+                if st_ts is None:
+                    return ""
+                from datetime import datetime, timezone
+                return datetime.fromtimestamp(st_ts, timezone.utc).strftime("%Y-%m-%d")
+
+            for date_dir in date_dirs:
                 batch = _load_date_batch(date_dir, settlements)
                 if not batch:
                     continue
@@ -541,15 +557,36 @@ def run_replay(
                 for slug in slugs:
                     if limit is not None and len(results) >= limit:
                         break
+                    if slug in replayed_slugs:
+                        continue
                     tokens = [tok for tok, (s, _) in token_map.items() if s == slug]
-                    ev_up = events_by_token.get(
+                    ev_up = list(events_by_token.get(
                         next((tok for tok in tokens if token_map[tok][1] == "Up"), ""), []
-                    )
-                    ev_dn = events_by_token.get(
+                    ))
+                    ev_dn = list(events_by_token.get(
                         next((tok for tok in tokens if token_map[tok][1] == "Down"), ""), []
-                    )
+                    ))
+                    tr_list = list(trades_by_slug[slug])
+                    # 跨 UTC 午夜 30s 预热窗口：若该 slug 归属的 UTC 日期在后续目录中存在，
+                    # 暂存其预热期数据并与次日完整数据合并，避免残缺预热抢占 _settled_slugs 导致次日 PnL 清零。
+                    slug_day = _utc_day_of_slug(slug)
+                    if slug_day and slug_day > date_dir.name and slug_day in date_names:
+                        co = carry_over.setdefault(slug, {"trades": [], "ev_up": [], "ev_dn": []})
+                        co["trades"].extend(tr_list)
+                        co["ev_up"].extend(ev_up)
+                        co["ev_dn"].extend(ev_dn)
+                        continue
+                    if slug in carry_over:
+                        co = carry_over.pop(slug)
+                        tr_list = sorted(
+                            co["trades"] + tr_list,
+                            key=lambda x: float(x.get("received_at") or x.get("timestamp") or 0.0),
+                        )
+                        ev_up = sorted(co["ev_up"] + ev_up, key=lambda x: float(x.get("t", 0.0)))
+                        ev_dn = sorted(co["ev_dn"] + ev_dn, key=lambda x: float(x.get("t", 0.0)))
+                    replayed_slugs.add(slug)
                     r = replay_window(
-                        runner, slug, settlements[slug], trades_by_slug[slug],
+                        runner, slug, settlements[slug], tr_list,
                         ev_up, ev_dn, spot_rows, poly_rows,
                     )
                     results.append(r)

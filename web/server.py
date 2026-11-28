@@ -830,9 +830,9 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
             if eb is not None:
                 eb["count"] += 1
                 eb["pnl"] = round(eb["pnl"] + pnl, 4)
-                if pnl > 1e-9:
+                if pnl > 1e-4:
                     eb["wins"] += 1
-                elif pnl < -1e-9:
+                elif pnl < -1e-4:
                     eb["losses"] += 1
 
         st["count"] += 1
@@ -846,10 +846,10 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
         if dd_now > st["max_drawdown"]:
             st["max_drawdown"] = dd_now
         st["turnover"] += _num(w.get("total_cost"))
-        if pnl > 1e-9:
+        if pnl > 1e-4:
             st["total_won"] += pnl
             st["wins"] += 1
-        elif pnl < -1e-9:
+        elif pnl < -1e-4:
             st["total_lost"] += abs(pnl)
             st["losses"] += 1
         if _num(w.get("pos_up")) > 1e-6 and _num(w.get("pos_down")) > 1e-6:
@@ -869,9 +869,9 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
         b_day = st["daily_map"].setdefault(day_k, {"date": day_k, "pnl": 0.0, "traded": 0, "wins": 0, "losses": 0})
         b_day["pnl"] = round(b_day["pnl"] + pnl, 4)
         b_day["traded"] += 1
-        if pnl > 1e-9:
+        if pnl > 1e-4:
             b_day["wins"] += 1
-        elif pnl < -1e-9:
+        elif pnl < -1e-4:
             b_day["losses"] += 1
 
         reg = raw_reg if w.get("regime_source") == "entry_time" else "legacy"
@@ -1036,20 +1036,26 @@ def _get_or_update_ledger_agg(target_batch: str, ledger_dir: Path, summary_file:
         mode = "full"
         st = None
         start_offset = 0
+        prev_sig = entry["sum_sig"] if entry is not None else None
+        prev_ino = prev_sig[2] if (prev_sig is not None and len(prev_sig) >= 3) else None
+        cur_ino = sum_sig[2] if (sum_sig and len(sum_sig) >= 3) else None
+        # Pure appends keep the same inode; reconcile_record replaces summary.jsonl atomically (new inode).
+        # Disallowing the append fast path on inode change guarantees equal-length historical reconciles are never skipped.
+        same_inode = (prev_ino is None and cur_ino is None) or (prev_ino == cur_ino and cur_ino not in (None, 0))
         try:
             with open(summary_file, "rb") as fh:
                 cur_head_hash = _file_window_digest(fh, 0, min(4096, file_size))
                 if entry is not None and entry["head_hash"] == cur_head_hash:
                     prev_off = int(entry.get("file_offset", 0))
-                    # Fast path 1: pure append (existing prefix & old EOF tail unchanged)
-                    if prev_off > 0 and file_size >= prev_off:
+                    # Fast path 1: pure append (same inode + existing prefix & old EOF tail unchanged)
+                    if same_inode and prev_off > 0 and file_size >= prev_off:
                         tail_len = min(4096, prev_off)
                         cur_old_eof_hash = _file_window_digest(fh, prev_off - tail_len, tail_len)
                         if cur_old_eof_hash == entry.get("eof_tail_hash"):
                             mode = "append"
                             st = entry["state"]
                             start_offset = prev_off
-                    # Fast path 2: tail reconcile (file prefix up to checkpoint unchanged)
+                    # Fast path 2: tail reconcile (file prefix up to checkpoint unchanged; only safe when tail_bytes > cp)
                     if mode == "full" and entry.get("checkpoint_snap") is not None:
                         cp_off = int(entry.get("checkpoint_offset", 0))
                         if cp_off > 0 and file_size >= cp_off:
@@ -1097,13 +1103,10 @@ def _get_or_update_ledger_agg(target_batch: str, ledger_dir: Path, summary_file:
                 eof_tlen = min(4096, end_offset)
                 eof_tail_hash = _file_window_digest(fh, end_offset - eof_tlen, eof_tlen)
         except OSError:
-            st = _new_ledger_state()
-            end_offset = 0
-            cur_head_hash = b""
-            eof_tail_hash = b""
-            new_cp_offset = 0
-            new_cp_snap = None
-            new_cp_hash = b""
+            # Never poison the cache with an all-zero ledger on transient replace/lock errors
+            if entry is not None:
+                return entry["agg"]
+            return _finalize_ledger_agg(_new_ledger_state(), today_cal)
 
         agg = _finalize_ledger_agg(st, today_cal)
         _LEDGER_AGG_STATE[cache_key] = {
@@ -1185,9 +1188,9 @@ def _match_record_filter(rec: dict, ledger_dir: Path, flt: str, today_only: bool
     if flt == "traded":
         return is_traded
     if flt == "win":
-        return pnl > 1e-6
+        return pnl > 1e-4
     if flt == "loss":
-        return pnl < -1e-6
+        return pnl < -1e-4
     if not is_traded:
         return False
     e_mode = rec.get("entry_mode") or _infer_entry_mode(ledger_dir, rec)
@@ -1966,9 +1969,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             summary_file = ledger_dir / "summary.jsonl"
             try:
                 st = summary_file.stat()
-                sum_sig = (st.st_mtime_ns, st.st_size)
+                sum_sig = (st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0))
             except OSError:
-                sum_sig = (0, 0)
+                sum_sig = (0, 0, 0)
 
             active = _read_live() if target_batch == config.BATCH_ID else None
             active_cost = 0.0

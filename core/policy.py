@@ -618,6 +618,7 @@ def _plan_inventory_management(
         ) if bool(params.get("DIRECTIONAL_ANTI_TOXICITY", True)) else (not spot_is_stale)
         if (
             bool(params.get("ENABLE_REVERSAL_FLIP", False))
+            and basis_add_ok
             and flip_cooldown_ok
             and flip_spot_ok
             and flips_used < max_flips

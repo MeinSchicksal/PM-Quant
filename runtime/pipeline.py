@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+from core.types import OrderBook
 from runtime.alerts import notify as send_alert
 from runtime.market_feed import MarketFeed
 from runtime.retention import cleanup_old_data
@@ -238,32 +239,12 @@ class PipelineDriver:
                         })
             except Exception:
                 pass
-        # Recover & provisionally settle any orphaned window from live.json if restart crossed a 5m boundary
-        boot_slug = self.feed.get_current_slug_info(time.time())["slug"]
-        orphan = self.runner.settle_orphaned_live(boot_slug)
-        if orphan and not any(it.get("slug") == orphan["slug"] for it in pending_settlements):
-            pending_settlements.append({
-                "slug": orphan["slug"],
-                "start_t": orphan["start_t"],
-                "open_px": orphan["open_px"],
-                "close_px": orphan["close_px"],
-                "twap_prices": None,
-                "attempts": 0,
-                "added_at": time.time(),
-            })
-            send_alert(
-                f"orphan_recover_{orphan['slug']}",
-                "跨窗重启自动补结算",
-                f"已从 live.json 补结算孤儿窗口 {orphan['slug']} 并加入官方对账队列。",
-                level="warn",
-                cooldown_s=60.0,
-            )
-
         last_reconcile_mono = 0.0
         last_status_log_mono = 0.0
         last_logged_action_cnt = -1
         is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
         prewarmed_next = {}
+        orphan_checked = False
         send_alert("pipeline_boot", "交易管道已启动", f"版本 {config.BATCH_ID} 已上线运行。", level="info", cooldown_s=60.0)
 
         try:
@@ -277,6 +258,29 @@ class PipelineDriver:
                 end_t = info["end_t"]
                 tau_s = info["tau_s"]
                 close_px = 0.0  # only valid for a round settled in this iteration
+
+                # Recover & provisionally settle any orphaned window from live.json right after
+                # reading the first live slug (eliminates 5m rollover race during startup alerts)
+                if not orphan_checked:
+                    orphan_checked = True
+                    orphan = self.runner.settle_orphaned_live(slug)
+                    if orphan and not any(it.get("slug") == orphan["slug"] for it in pending_settlements):
+                        pending_settlements.append({
+                            "slug": orphan["slug"],
+                            "start_t": orphan["start_t"],
+                            "open_px": orphan["open_px"],
+                            "close_px": orphan["close_px"],
+                            "twap_prices": None,
+                            "attempts": 0,
+                            "added_at": loop_start,
+                        })
+                        send_alert(
+                            f"orphan_recover_{orphan['slug']}",
+                            "跨窗重启自动补结算",
+                            f"已从 live.json 补结算孤儿窗口 {orphan['slug']} 并加入官方对账队列。",
+                            level="warn",
+                            cooldown_s=60.0,
+                        )
 
                 # Monotonic window guard: never roll backward on NTP clock step-back
                 if last_start_t is not None and start_t < last_start_t:
@@ -651,8 +655,8 @@ class PipelineDriver:
                     # Drain real-time WebSocket trade prints for physical queue deduction
                     trades = self.trade_stream.drain_trades(slug=slug)
 
-                    # 盘口 WS 积压滞后防呆护栏：仅当最新逐笔成交（<=1.2s）在时间上晚于/齐平于盘口更新时间，
-                    # 且实时成交价甩开 WS 盘口 >= $0.06 时，才判定积压并重连，彻底杜绝用老成交价误杀低延迟正常 WS。
+                    # 盘口 WS 积压滞后防呆护栏：由 invalidate_on_trade_divergence 基于真实 st["t"] 做因果时间比较，
+                    # 绝不用保活改写的 bk_obj.source_t 短路跳过；若补拉 REST 超时则清空盘口触发 Dead-Man Switch。
                     book_diverged = False
                     for tok_key, bk_obj in (("token_up", b_up), ("token_down", b_dn)):
                         tok_id = active_tokens.get(tok_key)
@@ -662,8 +666,6 @@ class PipelineDriver:
                         if tr_info is None:
                             continue
                         tp_live, tp_recv_t = tr_info
-                        if bk_obj.source_t > tp_recv_t + 0.15:
-                            continue
                         if tp_live > bk_obj.best_ask + 0.06 or tp_live < bk_obj.best_bid - 0.06:
                             if self.book_ws.invalidate_on_trade_divergence(
                                 tok_id, tp_live, max_gap=0.06, trade_recv_t=tp_recv_t
@@ -680,17 +682,24 @@ class PipelineDriver:
                         try:
                             b_up = f_u.result(timeout=2.2)
                         except Exception:
-                            pass
+                            b_up = OrderBook(source_t=0.0, received_at=0.0)
                         try:
                             b_dn = f_d.result(timeout=2.2)
                         except Exception:
-                            pass
+                            b_dn = OrderBook(source_t=0.0, received_at=0.0)
 
                     def _delayed_book(_side_name: str):
                         # 非阻塞异步拉取到达时刻真实双边盘口（无同池嵌套提交，杜绝高延迟下线程池自死锁）：
-                        # 直接提交 Up/Down 两个并行 HTTP 任务，由轻量句柄按共享 0.65s 截止时间非阻塞收敛。
+                        # 直接提交 Up/Down 两个并行 HTTP 任务，由轻量句柄按共享 0.65s 截止时间非阻塞收敛；
+                        # 若 REST 失败回退 WS，严禁使用早于发单时刻 submit_t 的旧盘口快照。
                         tok_u = active_tokens.get("token_up")
                         tok_d = active_tokens.get("token_down")
+                        min_src_t = None
+                        for _pt in getattr(self.runner, "pending_takers", []):
+                            _act = _pt.get("action")
+                            if _act is not None and getattr(_act, "side", None) == _side_name:
+                                min_src_t = float(_pt.get("submit_t", 0.0) or 0.0)
+                                break
 
                         def _one(tok: str, label: str):
                             if not tok:
@@ -700,7 +709,9 @@ class PipelineDriver:
                             )
                             if rest_bk is not None and (rest_bk.best_bid is not None or rest_bk.best_ask is not None):
                                 return rest_bk
-                            return self.book_ws.get_order_book(tok, max_age_s=1.5, require_recent_msg=True)
+                            return self.book_ws.get_order_book(
+                                tok, max_age_s=1.5, require_recent_msg=True, min_source_t=min_src_t
+                            )
 
                         f_du = self._taker_book_executor.submit(_one, tok_u, "Up")
                         f_dd = self._taker_book_executor.submit(_one, tok_d, "Down")
@@ -728,7 +739,9 @@ class PipelineDriver:
                                 else:
                                     f_du.cancel()
                                 if r_u is None and tok_u:
-                                    r_u = book_ws_ref.get_order_book(tok_u, max_age_s=1.5, require_recent_msg=True)
+                                    r_u = book_ws_ref.get_order_book(
+                                        tok_u, max_age_s=1.5, require_recent_msg=True, min_source_t=min_src_t
+                                    )
 
                                 r_d = None
                                 if f_dd.done():
@@ -739,7 +752,9 @@ class PipelineDriver:
                                 else:
                                     f_dd.cancel()
                                 if r_d is None and tok_d:
-                                    r_d = book_ws_ref.get_order_book(tok_d, max_age_s=1.5, require_recent_msg=True)
+                                    r_d = book_ws_ref.get_order_book(
+                                        tok_d, max_age_s=1.5, require_recent_msg=True, min_source_t=min_src_t
+                                    )
                                 return (r_u, r_d)
 
                         return _DualBookFuture()
@@ -759,8 +774,11 @@ class PipelineDriver:
                     if self.trade_stream.last_error:
                         net_summary["ws_last_error"] = self.trade_stream.last_error
                     schema_guard = self.feed.get_api_schema_guard()
+                    step_now = time.time()
+                    if step_now >= end_t:
+                        continue
                     self.runner.step(
-                        loop_start, spot, b_up, b_dn,
+                        step_now, spot, b_up, b_dn,
                         net_stats=net_summary,
                         trade_prints=trades,
                         poly_spot=poly_spot,

@@ -117,6 +117,7 @@ class CircuitBreaker:
 
     def get_status(self, ts: float = None) -> Dict[str, Any]:
         """Return serialized status for live journal and dashboard."""
+        self._check_day_rollover(ts)
         peak_dd = self.current_drawdown()
         if not self.enabled:
             return {

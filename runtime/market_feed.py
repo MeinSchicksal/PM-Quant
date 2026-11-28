@@ -1129,13 +1129,21 @@ class MarketFeed:
             if fail_lock is not None:
                 with fail_lock:
                     self._consecutive_poly_fails = getattr(self, "_consecutive_poly_fails", 0) + 1
-                    if self._consecutive_poly_fails >= 4 and (now_f - getattr(self, "_last_reprobe_t", 0.0)) >= 30.0:
-                        self._last_reprobe_t = now_f
+                    last_t = max(
+                        float(getattr(self, "_last_reprobe_t", 0.0) or 0.0),
+                        float(getattr(self, "_last_reprobe_submit_t", 0.0) or 0.0),
+                    )
+                    if self._consecutive_poly_fails >= 4 and (now_f - last_t) >= 30.0:
+                        self._last_reprobe_submit_t = now_f
                         should_reprobe = True
             else:
                 self._consecutive_poly_fails = getattr(self, "_consecutive_poly_fails", 0) + 1
-                if self._consecutive_poly_fails >= 4 and (now_f - getattr(self, "_last_reprobe_t", 0.0)) >= 30.0:
-                    self._last_reprobe_t = now_f
+                last_t = max(
+                    float(getattr(self, "_last_reprobe_t", 0.0) or 0.0),
+                    float(getattr(self, "_last_reprobe_submit_t", 0.0) or 0.0),
+                )
+                if self._consecutive_poly_fails >= 4 and (now_f - last_t) >= 30.0:
+                    self._last_reprobe_submit_t = now_f
                     should_reprobe = True
             if should_reprobe and getattr(self, "_executor", None) is not None:
                 try:
