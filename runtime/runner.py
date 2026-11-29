@@ -23,6 +23,7 @@ import config
 from core.types import Position, OrderBook, SpotState, Order, Decision
 from core.policy import plan_decision, determine_objective_side, required_entry_edge
 from core.estimator import estimate_p_fair, compute_adaptive_vol_floor
+from core.difficulty import score_round_profit_difficulty
 from core.execution import plan_order_actions, taker_fee_per_share
 from core.circuit_breaker import CircuitBreaker
 from runtime.retention import is_replay_archive_allowed
@@ -2230,6 +2231,9 @@ class PaperRunner:
         if eval_p is not None and eval_m is not None:
             record["brier_model"] = round((float(eval_p) - y_up) ** 2, 5)
             record["brier_market"] = round((float(eval_m) - y_up) ** 2, 5)
+        rd = score_round_profit_difficulty(self.price_history, winner, self.window_start)
+        if rd is not None:
+            record["round_difficulty"] = rd
         
         # 1. Fast append to summary.jsonl with trailing-newline guard + flush + fsync durability
         need_leading_nl = False
@@ -2333,9 +2337,12 @@ class PaperRunner:
             resolved_source = "gamma"
         else:
             r["winner_source"] = winner_source
+        old_winner = r.get("winner")
         r["open_px"] = round(open_px, 2)
         r["close_px"] = round(close_px, 2)
         r["winner"] = resolved_winner
+        if old_winner != resolved_winner:
+            r.pop("round_difficulty", None)
         pos_up = float(r.get("pos_up", 0.0))
         pos_down = float(r.get("pos_down", 0.0))
         total_cost = float(r.get("total_cost", 0.0))

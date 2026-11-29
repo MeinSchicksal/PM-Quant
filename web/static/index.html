@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.3">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.4">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -514,44 +514,45 @@
         </section>
       </div>
 
-      <!-- Row 4: Objective 24h Market Difficulty Auto-Segmented Regime Timeline -->
-      <section class="panel difficulty-panel" id="market-difficulty-panel" aria-label="近24小时客观行情难度评分">
+      <!-- Row 4: Objective 24h Per-Round Profitability Difficulty & Composite Score -->
+      <section class="panel difficulty-panel" id="market-difficulty-panel" aria-label="近24小时逐轮盈利难度评分">
         <div class="bento-panel-head diff-head">
           <div>
-            <h2>近 24 小时行情难度</h2>
-            <span class="bento-panel-sub">按盘面变盘自动切分阶段 · 纯客观 1~10 分，与策略盈亏独立</span>
+            <h2>近 24 小时盈利难度</h2>
+            <span class="bento-panel-sub">按每 5 分钟轮次概率曲线独立打分，汇总综合难度（1~10 分，与策略盈亏独立）</span>
           </div>
-          <div class="diff-overall" id="diff-overall-wrap">
-            <strong class="diff-overall-score" id="diff-overall-score">--</strong>
-            <span class="diff-overall-max">/ 10</span>
-            <span class="diff-level-chip is-empty" id="diff-overall-level">等待数据</span>
+          <div class="diff-head-controls">
+            <div class="curve-range-toggle diff-view-toggle" id="diff-view-toggle" role="group" aria-label="难度明细视图切换">
+              <button type="button" class="curve-range-btn active" data-diff-view="rounds">逐轮</button>
+              <button type="button" class="curve-range-btn" data-diff-view="phases">阶段</button>
+            </div>
+            <span class="curve-head-divider" aria-hidden="true"></span>
+            <div class="diff-overall" id="diff-overall-wrap" title="近 24 小时全部已结算轮次独立评分的综合均值">
+              <strong class="diff-overall-score" id="diff-overall-score">--</strong>
+              <span class="diff-overall-max">/ 10</span>
+              <span class="diff-level-chip is-empty" id="diff-overall-level">等待数据</span>
+            </div>
           </div>
         </div>
 
         <div class="diff-timeline-box" id="difficulty-ribbon-wrap" hidden>
-          <div class="diff-timeline-bar" id="difficulty-ribbon" role="list" aria-label="近24小时变盘时长比例轨道"></div>
+          <div class="diff-timeline-bar" id="difficulty-ribbon" role="list" aria-label="近24小时逐轮盈利难度时间轴"></div>
           <div class="diff-timeline-meta">
             <div class="diff-timeline-summary" id="difficulty-ribbon-axis"></div>
             <div class="diff-legend" aria-hidden="true">
-              <span><i class="dl-dot is-tailwind"></i>顺风 1–3</span>
-              <span><i class="dl-dot is-neutral"></i>中性 4–5</span>
-              <span><i class="dl-dot is-headwind"></i>偏逆 6–7</span>
-              <span><i class="dl-dot is-severe"></i>强逆 8–10</span>
+              <span><i class="dl-dot is-tailwind"></i>好赚 1–3</span>
+              <span><i class="dl-dot is-neutral"></i>一般 4–5</span>
+              <span><i class="dl-dot is-headwind"></i>偏难 6–7</span>
+              <span><i class="dl-dot is-severe"></i>极难 8–10</span>
             </div>
           </div>
         </div>
 
         <div class="diff-table-wrap">
-          <div class="diff-table-head" id="difficulty-table-head" hidden aria-hidden="true">
-            <span>时段</span>
-            <span>时长</span>
-            <span>客观难度</span>
-            <span class="is-right">5m 波动</span>
-            <span class="is-right">贴线占比</span>
-            <span class="is-right">反转意外</span>
-            <span class="is-right">同期策略</span>
+          <div class="diff-table-head" id="difficulty-table-head" hidden aria-hidden="true"></div>
+          <div class="diff-table-scroll">
+            <div class="diff-table-body" id="difficulty-slots-grid" role="list" aria-label="盈利难度评分明细"></div>
           </div>
-          <div class="diff-table-body" id="difficulty-slots-grid" role="list" aria-label="自动切分行情阶段明细"></div>
         </div>
       </section>
     </section>
@@ -1152,6 +1153,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.3"></script>
+  <script src="/static/app.js?v=3.6.4"></script>
 </body>
 </html>

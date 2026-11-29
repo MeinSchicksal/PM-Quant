@@ -634,55 +634,117 @@ class TestInvestorDashboard(unittest.TestCase):
 
     def test_market_difficulty_24h_objective_scoring_and_slots(self):
         import datetime
+        import gzip
+        import json
+        import shutil
+        import tempfile
+        from core.difficulty import score_round_profit_difficulty
         from web.server import _build_market_difficulty_24h
 
+        # 1. Per-round probability-curve profitability difficulty checks:
+        #    (a) Smooth monotonic curve (even with tiny BTC move) + ample 0.52..0.74 window => EASY
+        base_t = 1795900000.0
+        smooth_ph = [
+            {"t": base_t + s, "poly_up": min(0.99, 0.52 + (s / 280.0) * 0.46)}
+            for s in range(0, 300, 2)
+        ]
+        smooth_res = score_round_profit_difficulty(smooth_ph, "Up", base_t)
+        self.assertIsNotNone(smooth_res)
+        self.assertLess(smooth_res["score"], 3.5, f"Smooth trend must be easy, got {smooth_res}")
+        self.assertEqual(smooth_res["level"], "tailwind")
+        self.assertEqual(smooth_res["pattern"], "单边顺风")
+
+        #    (b) Lethal fakeout + late reversal (loser hits 88% for 150s then crashes) => SEVERE
+        trap_ph = []
+        for s in range(0, 300, 2):
+            # Winner is Up, but Down leads strongly (poly_up drops to 0.12) until s=230 then reverses
+            pu = 0.12 if 30 <= s <= 230 else (0.50 if s < 30 else min(0.98, 0.12 + (s - 230) / 65.0 * 0.86))
+            trap_ph.append({"t": base_t + s, "poly_up": pu})
+        trap_res = score_round_profit_difficulty(trap_ph, "Up", base_t)
+        self.assertIsNotNone(trap_res)
+        self.assertGreaterEqual(trap_res["score"], 7.5, f"Fakeout trap must be severe, got {trap_res}")
+        self.assertEqual(trap_res["level"], "severe")
+        self.assertEqual(trap_res["pattern"], "诱杀反转")
+        self.assertGreaterEqual(trap_res["max_loser_pct"], 85)
+
+        #    (c) Instant runaway jump (>0.88 from t=10s, zero sweet spot) => harder than smooth easy
+        runaway_ph = [
+            {"t": base_t + s, "poly_up": 0.50 if s < 5 else min(0.99, 0.88 + s / 3000.0)}
+            for s in range(0, 300, 2)
+        ]
+        run_res = score_round_profit_difficulty(runaway_ph, "Up", base_t)
+        self.assertIsNotNone(run_res)
+        self.assertEqual(run_res["pattern"], "抢跑偏贵")
+        self.assertGreater(run_res["score"], smooth_res["score"])
+
+        # 2. End-to-end 24h per-round scoring, lazy windows/*.json.gz loading, composite mean & auto-phases
         tz8 = datetime.timezone(datetime.timedelta(hours=8))
         anchor_dt = datetime.datetime(2026, 11, 29, 18, 30, 0, tzinfo=tz8)
         anchor_ts = anchor_dt.timestamp()
 
-        # Construct two contrasting 2-hour buckets:
-        # - 14:00-16:00: severe deadwater + frequent surprise reversals (low move, high brier_market)
-        # - 16:00-18:00: clean smooth trends (10-12 bps moves, low brier_market)
-        rows = []
-        t_hard_base = datetime.datetime(2026, 11, 29, 14, 0, 0, tzinfo=tz8).timestamp()
-        for i in range(16):
-            st = t_hard_base + i * 300
-            rows.append({
-                "slug": f"btc-updown-5m-{int(st)}",
-                "start": st,
-                "end": st + 300,
-                "open_px": 60000.0,
-                "close_px": 60008.0,  # 1.3 bps razor-thin coinflip
-                "brier_market": 0.24,  # frequent reversal shocks
-                "traded": i < 4,
-                "net_pnl": 2.0 if i < 4 else 0.0,  # even if strategy won, objective score must stay high!
-            })
-        t_easy_base = datetime.datetime(2026, 11, 29, 16, 0, 0, tzinfo=tz8).timestamp()
-        for i in range(16):
-            st = t_easy_base + i * 300
-            rows.append({
-                "slug": f"btc-updown-5m-{int(st)}",
-                "start": st,
-                "end": st + 300,
-                "open_px": 60000.0,
-                "close_px": 60072.0,  # 12.0 bps smooth clean trend
-                "brier_market": 0.08,  # low surprise
-                "traded": i < 4,
-                "net_pnl": -2.0 if i < 4 else 0.0,  # even if strategy lost, objective score must stay low!
-            })
+        tmp = Path(tempfile.mkdtemp(prefix="pm_diff_"))
+        try:
+            win_dir = tmp / "windows"
+            win_dir.mkdir(parents=True, exist_ok=True)
+            rows = []
 
-        out = _build_market_difficulty_24h(rows, anchor_ts, tz8)
-        self.assertEqual(out["mode"], "auto_regime")
-        self.assertEqual(len(out["slots"]), 2, f"Expected 2 auto-detected regimes, got {out['slots']}")
-        self.assertTrue(out["slots"][-1]["is_current"])
+            # Phase 1: 12 lethal trap rounds (even if strategy miraculously won some, score stays severe!)
+            t_hard_base = datetime.datetime(2026, 11, 29, 14, 0, 0, tzinfo=tz8).timestamp()
+            for i in range(12):
+                st = t_hard_base + i * 300
+                slug = f"btc-updown-5m-{int(st)}"
+                ph = [
+                    {
+                        "t": st + s,
+                        "poly_up": 0.14 if 25 <= s <= 225 else (0.50 if s < 25 else 0.90),
+                    }
+                    for s in range(0, 300, 3)
+                ]
+                with gzip.open(win_dir / f"{slug}.json.gz", "wt", encoding="utf-8") as gz:
+                    json.dump({"slug": slug, "start": st, "winner": "Up", "price_history": ph}, gz)
+                rows.append({
+                    "slug": slug,
+                    "start": st,
+                    "end": st + 300,
+                    "winner": "Up",
+                    "traded": i < 3,
+                    "net_pnl": 2.0 if i < 3 else 0.0,
+                })
 
-        hard_slot, easy_slot = out["slots"][0], out["slots"][1]
-        self.assertEqual(hard_slot["windows"], 16)
-        self.assertEqual(easy_slot["windows"], 16)
-        self.assertGreaterEqual(hard_slot["score"], 7.5, f"Deadwater+reversal phase must score severe, got {hard_slot}")
-        self.assertLessEqual(easy_slot["score"], 4.5, f"Smooth trend phase must score favorable, got {easy_slot}")
-        self.assertGreater(hard_slot["score"] - easy_slot["score"], 3.0)
-        self.assertEqual(out["overall"]["windows"], 32)
+            # Phase 2: 12 clean smooth rounds (embedded round_difficulty persisted by runner)
+            t_easy_base = datetime.datetime(2026, 11, 29, 15, 0, 0, tzinfo=tz8).timestamp()
+            for i in range(12):
+                st = t_easy_base + i * 300
+                slug = f"btc-updown-5m-{int(st)}"
+                rows.append({
+                    "slug": slug,
+                    "start": st,
+                    "end": st + 300,
+                    "winner": "Up",
+                    "round_difficulty": dict(smooth_res),
+                    "traded": i < 3,
+                    "net_pnl": -2.0 if i < 3 else 0.0,
+                })
+
+            out = _build_market_difficulty_24h(rows, anchor_ts, tz8, ledger_dir=tmp)
+            self.assertEqual(out["mode"], "per_round_profit")
+            self.assertEqual(len(out["rounds"]), 24)
+            self.assertEqual(len(out["slots"]), 2, f"Expected 2 auto-detected regimes, got {out['slots']}")
+            self.assertTrue(out["slots"][-1]["is_current"])
+
+            # Overall composite score must strictly equal arithmetic mean of per-round scores
+            expected_mean = round(sum(r["score"] for r in out["rounds"]) / len(out["rounds"]), 1)
+            self.assertEqual(out["overall"]["score"], expected_mean)
+            self.assertEqual(out["overall"]["windows"], 24)
+            self.assertEqual(out["overall"]["counts"]["severe"], 12)
+            self.assertEqual(out["overall"]["counts"]["tailwind"], 12)
+
+            hard_slot, easy_slot = out["slots"][0], out["slots"][1]
+            self.assertGreaterEqual(hard_slot["score"], 7.5)
+            self.assertLess(easy_slot["score"], 3.5)
+            self.assertGreater(hard_slot["score"] - easy_slot["score"], 5.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

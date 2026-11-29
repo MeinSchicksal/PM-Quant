@@ -31,6 +31,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+from core.difficulty import (
+    classify_difficulty_score,
+    score_round_fallback,
+    score_round_profit_difficulty,
+)
 from runtime.pipeline import PID_FILE, is_pid_running
 from runtime.retention import (
     cleanup_old_data,
@@ -1174,33 +1179,97 @@ def _build_curve_view(curve_raw: list, curve_range: str, now_ts: float) -> tuple
     return rng, compact, round(rng_peak, 4), round(rng_dd, 4), round(base_pnl, 4)
 
 
-def _score_difficulty_rows(rows: list):
-    """Compute objective 1.0-10.0 market difficulty score purely from market physics (zero PnL feedback)."""
-    if not rows:
+_ROUND_DIFF_CACHE = OrderedDict()
+_ROUND_DIFF_LOCK = threading.Lock()
+_ROUND_DIFF_CACHE_MAX = 1024
+
+
+def _resolve_round_difficulty(row: dict, ledger_dir=None):
+    """Return objective per-round profitability difficulty dict for one 5m window.
+
+    Priority:
+      1. Pre-computed `round_difficulty` persisted in summary.jsonl by PaperRunner.
+      2. Lazy exact computation from `windows/{slug}.json.gz` price_history (cached per
+         (ledger_dir, slug, winner) in O(1) RAM LRU).
+      3. Graceful summary-only fallback when window gz archive is absent.
+    """
+    embedded = row.get("round_difficulty")
+    if isinstance(embedded, dict) and embedded.get("score") is not None:
+        return embedded
+
+    slug = str(row.get("slug") or "")
+    winner = str(row.get("winner") or "")
+    st_ts = _num(row.get("start"))
+    if st_ts <= 0 and slug.rsplit("-", 1)[-1].isdigit():
+        st_ts = float(slug.rsplit("-", 1)[-1])
+
+    cache_key = (str(ledger_dir or ""), slug, winner)
+    if slug and winner in ("Up", "Down"):
+        with _ROUND_DIFF_LOCK:
+            cached = _ROUND_DIFF_CACHE.get(cache_key)
+            if cached is not None:
+                _ROUND_DIFF_CACHE.move_to_end(cache_key)
+                return cached
+
+    computed = None
+    if ledger_dir is not None and slug and winner in ("Up", "Down"):
+        try:
+            detail = _read_detail(ledger_dir, slug)
+            ph = detail.get("price_history") if isinstance(detail, dict) else None
+            if isinstance(ph, list) and ph:
+                computed = score_round_profit_difficulty(ph, winner, st_ts)
+        except Exception:
+            computed = None
+
+    if computed is None:
+        computed = score_round_fallback(row)
+
+    if computed is not None and slug and winner in ("Up", "Down"):
+        with _ROUND_DIFF_LOCK:
+            _ROUND_DIFF_CACHE[cache_key] = computed
+            _ROUND_DIFF_CACHE.move_to_end(cache_key)
+            while len(_ROUND_DIFF_CACHE) > _ROUND_DIFF_CACHE_MAX:
+                _ROUND_DIFF_CACHE.popitem(last=False)
+    return computed
+
+
+def _score_difficulty_rows(items: list):
+    """Aggregate independent per-round profitability difficulty scores into a composite score.
+
+    Each element of `items` may be either an enriched `(row, round_diff)` tuple or a raw
+    summary row dict (for backwards-compatible direct unit tests).
+    """
+    if not items:
         return None
-    moves = []
-    briers = []
-    storm_cnt = 0
+    scores = []
+    max_losers = []
+    sweets = []
+    crosses_list = []
+    counts = {"tailwind": 0, "neutral": 0, "headwind": 0, "severe": 0}
     traded_cnt = 0
     wins_cnt = 0
     losses_cnt = 0
     pnl_sum = 0.0
-    for r in rows:
-        o_px = _num(r.get("open_px"))
-        c_px = _num(r.get("close_px"))
-        if o_px > 0 and c_px > 0:
-            mv = abs(c_px - o_px) / o_px * 10000.0
-            moves.append(min(300.0, mv))
-            if mv >= 25.0:
-                storm_cnt += 1
-        bk = r.get("brier_market")
-        if bk is not None:
-            try:
-                bf = float(bk)
-                if math.isfinite(bf):
-                    briers.append(bf)
-            except (TypeError, ValueError):
-                pass
+
+    for it in items:
+        if isinstance(it, tuple) and len(it) == 2:
+            r, rd = it
+        else:
+            r = it
+            rd = _resolve_round_difficulty(r, None)
+        if rd is None or rd.get("score") is None:
+            continue
+        sc = float(rd["score"])
+        scores.append(sc)
+        lvl_r, _ = classify_difficulty_score(sc)
+        counts[lvl_r] = counts.get(lvl_r, 0) + 1
+        if rd.get("max_loser_pct") is not None:
+            max_losers.append(float(rd["max_loser_pct"]))
+        if rd.get("sweet_s") is not None:
+            sweets.append(float(rd["sweet_s"]))
+        if rd.get("crosses") is not None:
+            crosses_list.append(float(rd["crosses"]))
+
         fills_c = int(_num(r.get("fills_count")))
         p = _num(r.get("net_pnl"))
         if bool(r.get("traded") or fills_c > 0 or abs(p) > 1e-9):
@@ -1211,42 +1280,24 @@ def _score_difficulty_rows(rows: list):
             elif p < -1e-4:
                 losses_cnt += 1
 
-    n = len(rows)
-    rms = math.sqrt(sum(x * x for x in moves) / len(moves)) if moves else 12.0
-    coinflip_ratio = (sum(1 for x in moves if x < 2.5) / len(moves)) if moves else 0.25
-    smooth_ratio = (sum(1 for x in moves if 5.0 <= x <= 18.0) / len(moves)) if moves else 0.30
-    storm_ratio = storm_cnt / max(1, n)
-    # Bayesian shrinkage with prior normal windows prevents 1-window buckets from swinging wildly
-    prior_n = 3.0
-    avg_bm = (sum(briers) + prior_n * 0.135) / (len(briers) + prior_n) if briers else 0.14
-    eff_rms = (rms * len(moves) + 2.0 * 11.5) / (len(moves) + 2.0) if moves else 12.0
-    eff_coin = (coinflip_ratio * len(moves) + 2.0 * 0.22) / (len(moves) + 2.0) if moves else 0.22
+    if not scores:
+        return None
 
-    low_vol_pen = max(0.0, min(2.2, (13.0 - eff_rms) / 6.0 * 2.2))
-    coin_pen = max(0.0, min(1.8, (eff_coin - 0.18) * 4.5))
-    rev_pen = max(-1.2, min(2.5, (avg_bm - 0.135) * 18.0))
-    storm_pen = max(0.0, min(2.0, storm_ratio * 8.0))
-    trend_credit = min(1.4, max(0.0, (smooth_ratio - 0.25) * 3.0))
-
-    raw = 4.5 + low_vol_pen + coin_pen + rev_pen + storm_pen - trend_credit
-    score = round(max(1.0, min(10.0, raw)), 1)
-    if score < 3.5:
-        lvl, lvl_txt = "tailwind", "大顺风"
-    elif score < 5.5:
-        lvl, lvl_txt = "neutral", "中性偏顺"
-    elif score < 7.5:
-        lvl, lvl_txt = "headwind", "偏逆风"
-    else:
-        lvl, lvl_txt = "severe", "强逆风"
+    n = len(scores)
+    avg_score = round(max(1.0, min(10.0, sum(scores) / n)), 1)
+    lvl, lvl_txt = classify_difficulty_score(avg_score)
+    hard_n = counts["headwind"] + counts["severe"]
 
     return {
         "windows": n,
-        "score": score,
+        "score": avg_score,
         "level": lvl,
         "level_text": lvl_txt,
-        "vol_bps": round(rms, 1),
-        "coinflip_pct": round(coinflip_ratio * 100.0, 0),
-        "brier_market": round(sum(briers) / len(briers), 3) if briers else None,
+        "counts": counts,
+        "hard_pct": round(hard_n / n * 100.0, 0),
+        "avg_max_loser_pct": round(sum(max_losers) / len(max_losers), 0) if max_losers else None,
+        "avg_sweet_s": round(sum(sweets) / len(sweets), 0) if sweets else None,
+        "avg_crosses": round(sum(crosses_list) / len(crosses_list), 1) if crosses_list else None,
         "traded": traded_cnt,
         "wins": wins_cnt,
         "losses": losses_cnt,
@@ -1263,22 +1314,22 @@ def _format_duration_zh(minutes: int) -> str:
 
 
 def _auto_segment_difficulty_rows(
-    rows: list,
+    items: list,
     min_seg_windows: int = 6,
     max_segments: int = 8,
-    merge_diff: float = 1.15,
+    merge_diff: float = 1.05,
 ) -> list:
-    """Automatically segment chronological 5m windows into variable-length market regime phases.
-
-    Uses outage-aware bottom-up agglomerative merging + local boundary contrast refinement
-    purely on objective market difficulty scores (zero PnL feedback, O(N) over <=288 windows).
-    """
-    if not rows:
+    """Automatically merge chronological scored 5m rounds into variable-length regime phases."""
+    if not items:
         return []
-    if len(rows) <= min_seg_windows:
-        return [rows]
+    if len(items) <= min_seg_windows:
+        return [items]
 
-    def _row_start(r: dict) -> float:
+    def _item_row(it) -> dict:
+        return it[0] if isinstance(it, tuple) else it
+
+    def _row_start(it) -> float:
+        r = _item_row(it)
         st = _num(r.get("start"))
         if st <= 0:
             slug_s = str(r.get("slug") or "")
@@ -1286,11 +1337,12 @@ def _auto_segment_difficulty_rows(
                 st = float(slug_s.rsplit("-", 1)[-1])
         return st
 
-    def _row_end(r: dict) -> float:
+    def _row_end(it) -> float:
+        r = _item_row(it)
         en = _num(r.get("end"))
         if en > 0:
             return en
-        st = _row_start(r)
+        st = _row_start(it)
         return st + 300.0 if st > 0 else 0.0
 
     def _seg_gap(a: list, b: list) -> float:
@@ -1298,13 +1350,13 @@ def _auto_segment_difficulty_rows(
 
     # 1. Split across >25m outage/idle gaps
     runs = []
-    cur = [rows[0]]
-    for r in rows[1:]:
-        if _row_start(r) - _row_end(cur[-1]) > 1500.0:
+    cur = [items[0]]
+    for it in items[1:]:
+        if _row_start(it) - _row_end(cur[-1]) > 1500.0:
             runs.append(cur)
-            cur = [r]
+            cur = [it]
         else:
-            cur.append(r)
+            cur.append(it)
     runs.append(cur)
 
     # 2. Seed each contiguous run with atomic ~30m chunks
@@ -1335,7 +1387,7 @@ def _auto_segment_difficulty_rows(
                 continue
             diff = abs(s1["score"] - s2["score"])
             same_lvl = (s1["level"] == s2["level"])
-            cost = diff - (0.35 if same_lvl else 0.0)
+            cost = diff - (0.30 if same_lvl else 0.0)
             if cost < best_cost:
                 best_cost = cost
                 best_idx = i
@@ -1346,12 +1398,12 @@ def _auto_segment_difficulty_rows(
         same_lvl = (s1["level"] == s2["level"])
         if len(segs) <= max_segments and not same_lvl and raw_diff >= merge_diff:
             break
-        if len(segs) <= max_segments and same_lvl and raw_diff >= 1.8:
+        if len(segs) <= max_segments and same_lvl and raw_diff >= 1.6:
             break
         segs[best_idx] = segs[best_idx] + segs[best_idx + 1]
         del segs[best_idx + 1]
 
-    # 4. Local boundary refinement (+-1..4 windows) to snap split points onto true regime transitions
+    # 4. Local boundary refinement (+-1..4 rounds) to snap split points onto true transitions
     for i in range(len(segs) - 1):
         if _seg_gap(segs[i], segs[i + 1]) > 1500.0:
             continue
@@ -1379,8 +1431,8 @@ def _auto_segment_difficulty_rows(
     return segs
 
 
-def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dict:
-    """Automatically segment the last 24 hours into variable-length objective market difficulty phases."""
+def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz, ledger_dir=None) -> dict:
+    """Score every 5m round independently by profitability difficulty, then aggregate."""
     earliest_ts = float(anchor_ts) - 86400.0
     latest_ts = float(anchor_ts) + 300.0
 
@@ -1396,9 +1448,47 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dic
         all_24h_rows.append((st_ts, r))
 
     all_24h_rows.sort(key=lambda x: x[0])
-    ordered_rows = [r for _, r in all_24h_rows]
-    overall = _score_difficulty_rows(ordered_rows)
-    segs = _auto_segment_difficulty_rows(ordered_rows)
+
+    scored_items = []
+    rounds_out = []
+    for st_ts, r in all_24h_rows:
+        rd = _resolve_round_difficulty(r, ledger_dir=ledger_dir)
+        if rd is None or rd.get("score") is None:
+            continue
+        scored_items.append((r, rd))
+        en_ts = _num(r.get("end")) or (st_ts + 300.0)
+        dt_s = datetime.datetime.fromtimestamp(st_ts, tz)
+        dt_e = datetime.datetime.fromtimestamp(en_ts, tz)
+        t_s = dt_s.strftime("%H:%M")
+        t_e = dt_e.strftime("%H:%M")
+        fills_c = int(_num(r.get("fills_count")))
+        pnl = _num(r.get("net_pnl"))
+        is_traded = bool(r.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
+        rounds_out.append({
+            "slug": str(r.get("slug") or ""),
+            "start_ts": int(st_ts),
+            "end_ts": int(en_ts),
+            "label": f"{t_s}~{t_e}",
+            "start_label": t_s,
+            "end_label": t_e,
+            "full_range": f"{dt_s.strftime('%m/%d')} {t_s}~{t_e}",
+            "winner": str(r.get("winner") or ""),
+            "score": round(float(rd["score"]), 1),
+            "level": rd.get("level") or classify_difficulty_score(float(rd["score"]))[0],
+            "level_text": rd.get("level_text") or classify_difficulty_score(float(rd["score"]))[1],
+            "pattern": rd.get("pattern") or "",
+            "max_loser_pct": rd.get("max_loser_pct"),
+            "crosses": rd.get("crosses"),
+            "sweet_s": rd.get("sweet_s"),
+            "tv": rd.get("tv"),
+            "source": rd.get("source") or "curve",
+            "traded": is_traded,
+            "result": str(r.get("result") or ("win" if pnl > 1e-4 else ("loss" if pnl < -1e-4 else "flat"))),
+            "pnl": round(pnl, 4) if is_traded else 0.0,
+        })
+
+    overall = _score_difficulty_rows(scored_items)
+    segs = _auto_segment_difficulty_rows(scored_items)
 
     total_win = max(1, sum(len(s) for s in segs))
     slots = []
@@ -1406,12 +1496,14 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dic
         scored = _score_difficulty_rows(seg)
         if not scored:
             continue
-        st_ts = _num(seg[0].get("start"))
+        r0 = seg[0][0]
+        r1 = seg[-1][0]
+        st_ts = _num(r0.get("start"))
         if st_ts <= 0:
-            slug_s = str(seg[0].get("slug") or "")
+            slug_s = str(r0.get("slug") or "")
             st_ts = float(slug_s.rsplit("-", 1)[-1]) if slug_s.rsplit("-", 1)[-1].isdigit() else 0.0
-        en_ts = _num(seg[-1].get("end")) or (
-            (_num(seg[-1].get("start")) + 300.0) if _num(seg[-1].get("start")) > 0 else (st_ts + len(seg) * 300.0)
+        en_ts = _num(r1.get("end")) or (
+            (_num(r1.get("start")) + 300.0) if _num(r1.get("start")) > 0 else (st_ts + len(seg) * 300.0)
         )
         dt_s = datetime.datetime.fromtimestamp(st_ts, tz)
         dt_e = datetime.datetime.fromtimestamp(en_ts, tz)
@@ -1439,9 +1531,11 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dic
             "score": scored["score"],
             "level": scored["level"],
             "level_text": scored["level_text"],
-            "vol_bps": scored["vol_bps"],
-            "coinflip_pct": scored["coinflip_pct"],
-            "brier_market": scored["brier_market"],
+            "counts": scored["counts"],
+            "hard_pct": scored["hard_pct"],
+            "avg_max_loser_pct": scored["avg_max_loser_pct"],
+            "avg_sweet_s": scored["avg_sweet_s"],
+            "avg_crosses": scored["avg_crosses"],
             "traded": scored["traded"],
             "wins": scored["wins"],
             "losses": scored["losses"],
@@ -1450,8 +1544,9 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dic
 
     return {
         "anchor_ts": round(anchor_ts, 1),
-        "mode": "auto_regime",
+        "mode": "per_round_profit",
         "overall": overall,
+        "rounds": rounds_out,
         "slots": slots,
     }
 
@@ -2335,7 +2430,9 @@ class QuantHandler(BaseHTTPRequestHandler):
                 if (target_batch == config.BATCH_ID or last_rec_end <= 0 or (now_ref_ts - last_rec_end) <= 86400.0)
                 else last_rec_end
             )
-            market_difficulty_24h = _build_market_difficulty_24h(agg["rev_recent"], diff_anchor_ts, _display_tz())
+            market_difficulty_24h = _build_market_difficulty_24h(
+                agg["rev_recent"], diff_anchor_ts, _display_tz(), ledger_dir=ledger_dir
+            )
             today_key = today_cal
 
             if include_details:

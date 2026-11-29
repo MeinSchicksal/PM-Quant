@@ -7526,7 +7526,7 @@ html[data-theme="dark"] .prob-teal {
 }
 
 /* ==========================================================================
-   ROW 4: OBJECTIVE 24H MARKET DIFFICULTY (NATIVE TERMINAL TIMELINE & TABLE)
+   ROW 4: OBJECTIVE 24H PER-ROUND PROFITABILITY DIFFICULTY & COMPOSITE SCORE
    ========================================================================== */
 #view-overview .panel.difficulty-panel {
   display: flex;
@@ -7538,6 +7538,14 @@ html[data-theme="dark"] .prob-teal {
 .difficulty-panel .bento-panel-head.diff-head {
   margin-bottom: 0;
   align-items: center;
+  gap: 12px;
+}
+
+.diff-head-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
 .diff-overall {
@@ -7585,7 +7593,7 @@ html[data-theme="dark"] .prob-teal {
 .diff-level-chip.is-headwind { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
 .diff-level-chip.is-severe   { background: var(--down-soft); color: var(--down); border-color: var(--down-border); }
 
-/* Matches .exec-share-block: Flat Proportional Track + Quiet Meta Row */
+/* Matches .exec-share-block: Flat Proportional / Per-Round Track + Quiet Meta Row */
 .diff-timeline-box {
   display: flex;
   flex-direction: column;
@@ -7610,13 +7618,19 @@ html[data-theme="dark"] .prob-teal {
   gap: 2px;
 }
 
+.diff-timeline-bar.is-rounds {
+  height: 10px;
+  border-radius: 5px;
+  gap: 1px;
+}
+
 .diff-tl-seg {
   height: 100%;
-  min-width: 6px;
+  min-width: 2px;
   padding: 0;
   border: none;
   cursor: pointer;
-  transition: opacity 0.16s ease;
+  transition: opacity 0.14s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -7626,7 +7640,7 @@ html[data-theme="dark"] .prob-teal {
 .diff-tl-seg.is-severe   { background: var(--down); }
 
 .diff-timeline-bar.has-active .diff-tl-seg {
-  opacity: 0.28;
+  opacity: 0.26;
 }
 
 .diff-timeline-bar.has-active .diff-tl-seg.is-active {
@@ -7687,16 +7701,31 @@ html[data-theme="dark"] .prob-teal {
 .dl-dot.is-headwind { background: var(--warn); }
 .dl-dot.is-severe   { background: var(--down); }
 
-/* Clean Flat Regime Breakdown Table (Zero Card Wall, Zero Left Accent Bars) */
+/* Clean Flat Table (Zero Card Wall, Zero Left Accent Bars) */
 .diff-table-wrap {
   display: flex;
   flex-direction: column;
 }
 
+.diff-table-scroll {
+  max-height: 356px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .diff-table-head,
-.diff-row {
+.diff-row.is-phase-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1.4fr) 68px minmax(170px, 1.45fr) 88px 74px 74px minmax(168px, 1.35fr);
+  grid-template-columns: minmax(146px, 1.35fr) 74px minmax(156px, 1.35fr) 92px 72px 72px minmax(156px, 1.3fr);
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.diff-table-head.is-rounds,
+.diff-row.is-round-row {
+  display: grid;
+  grid-template-columns: minmax(132px, 1.25fr) minmax(156px, 1.4fr) minmax(92px, 1fr) 76px 64px 76px minmax(112px, 1fr);
   align-items: center;
   gap: 12px;
   padding: 0 8px;
@@ -7808,7 +7837,7 @@ html[data-theme="dark"] .prob-teal {
 .dr-score-lvl {
   font-size: 11.5px;
   color: var(--label);
-  min-width: 48px;
+  min-width: 32px;
 }
 
 .dr-mini-track {
@@ -7832,24 +7861,28 @@ html[data-theme="dark"] .prob-teal {
 .dr-mini-fill.is-headwind { background: var(--warn); }
 .dr-mini-fill.is-severe   { background: var(--down); }
 
-.dr-col-vol,
-.dr-col-cf,
-.dr-col-bm {
+.dr-pattern-txt {
   font-size: 12px;
-  color: var(--ink-secondary);
+  color: var(--label);
 }
 
-.dr-col-vol small {
-  font-size: 10.5px;
-  color: var(--caption);
-  font-weight: 400;
+.dr-mob-sub {
+  display: none;
+}
+
+.dr-col-trap,
+.dr-col-cross,
+.dr-col-sweet,
+.dr-col-dist {
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 
 .dr-col-strat {
   display: inline-flex;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 7px;
 }
 
 .dr-strat-meta {
@@ -7886,12 +7919,21 @@ html[data-theme="dark"] .prob-teal {
 
 @media (max-width: 960px) {
   .diff-table-head,
-  .diff-row {
-    grid-template-columns: minmax(136px, 1.3fr) 58px minmax(146px, 1.3fr) 76px 62px minmax(138px, 1.2fr);
+  .diff-row.is-phase-row {
+    grid-template-columns: minmax(130px, 1.25fr) 64px minmax(134px, 1.2fr) 76px 64px minmax(136px, 1.2fr);
     gap: 8px;
   }
-  .diff-table-head > span:nth-child(6),
-  .dr-col-bm {
+  .diff-table-head:not(.is-rounds) > span:nth-child(6),
+  .diff-row.is-phase-row .dr-col-sweet {
+    display: none;
+  }
+  .diff-table-head.is-rounds,
+  .diff-row.is-round-row {
+    grid-template-columns: minmax(120px, 1.2fr) minmax(130px, 1.25fr) 74px 62px 62px minmax(100px, 1fr);
+    gap: 8px;
+  }
+  .diff-table-head.is-rounds > span:nth-child(5),
+  .diff-row.is-round-row .dr-col-cross {
     display: none;
   }
   .dr-mini-track {
@@ -7905,9 +7947,16 @@ html[data-theme="dark"] .prob-teal {
     gap: 12px;
   }
   .difficulty-panel .bento-panel-head.diff-head {
-    flex-direction: row;
-    align-items: flex-start;
+    flex-direction: column;
+    align-items: stretch;
     gap: 10px;
+  }
+  .diff-head-controls {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .diff-head-controls .curve-head-divider {
+    display: none;
   }
   .diff-overall-score {
     font-size: 18px;
@@ -7919,7 +7968,11 @@ html[data-theme="dark"] .prob-teal {
   .diff-table-head {
     display: none;
   }
-  .diff-row {
+  .diff-table-scroll {
+    max-height: 320px;
+  }
+  .diff-row.is-round-row,
+  .diff-row.is-phase-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
@@ -7945,19 +7998,38 @@ html[data-theme="dark"] .prob-teal {
   .dr-score-lvl {
     min-width: 0;
   }
-  .dr-col-vol {
+  .diff-row.is-round-row .dr-col-pattern {
+    grid-column: 1;
+    grid-row: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--caption);
+  }
+  .diff-row.is-round-row .dr-pattern-txt {
+    font-size: 11px;
+    color: var(--label);
+    font-weight: 500;
+  }
+  .diff-row.is-round-row .dr-mob-sub,
+  .diff-row.is-phase-row .dr-mob-sub {
+    display: inline;
+    font-size: 11px;
+    color: var(--caption);
+  }
+  .diff-row.is-phase-row .dr-col-dist {
     grid-column: 1;
     grid-row: 2;
     text-align: left;
     justify-content: flex-start;
-    font-size: 11px;
-    color: var(--caption);
   }
-  .dr-col-vol::before {
-    content: "波动 ";
+  .diff-row.is-phase-row .dr-desk-val {
+    display: none;
   }
-  .dr-col-cf,
-  .dr-col-bm {
+  .dr-col-trap,
+  .dr-col-cross,
+  .dr-col-sweet {
     display: none;
   }
   .dr-col-strat {

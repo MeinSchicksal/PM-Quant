@@ -1706,7 +1706,8 @@ function updateOverview(live, hist) {
 
 let _diffSelectedSlotTs = null;
 let _diffHoverSlotTs = null;
-let _diffLastData = null;
+let _diffViewMode = "rounds"; // "rounds" (逐轮评分) | "phases" (阶段汇总)
+let _diffLastHist = null;
 
 function _syncDifficultyActiveState(panel) {
   if (!panel) return;
@@ -1731,15 +1732,24 @@ function renderMarketDifficulty24h(hist) {
   const grid = $("difficulty-slots-grid");
   const scoreEl = $("diff-overall-score");
   const levelEl = $("diff-overall-level");
+  const toggleEl = $("diff-view-toggle");
   if (!panel || !grid) return;
 
+  _diffLastHist = hist;
   const data = hist?.market_difficulty_24h || null;
-  _diffLastData = data;
+  const rounds = Array.isArray(data?.rounds) ? data.rounds : [];
   const slots = Array.isArray(data?.slots) ? data.slots : [];
   const overall = data?.overall || null;
+  const isRounds = _diffViewMode === "rounds";
 
-  // 若先前锁定的时段已滑出 24h 窗口则自动释放
-  if (_diffSelectedSlotTs !== null && !slots.some((s) => Number(s.start_ts) === Number(_diffSelectedSlotTs))) {
+  if (toggleEl) {
+    toggleEl.querySelectorAll("[data-diff-view]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.diffView === _diffViewMode);
+    });
+  }
+
+  const activeItems = isRounds ? rounds : slots;
+  if (_diffSelectedSlotTs !== null && !activeItems.some((x) => Number(x.start_ts) === Number(_diffSelectedSlotTs))) {
     _diffSelectedSlotTs = null;
   }
 
@@ -1758,50 +1768,123 @@ function renderMarketDifficulty24h(hist) {
     }
   }
 
+  // Top proportional / per-round flat track
   if (ribbonWrap && ribbonEl) {
-    ribbonWrap.hidden = slots.length === 0;
-    if (slots.length > 0) {
-      const ribHtml = slots.map((s) => {
-        const sc = Number(s.score || 0);
-        const cls = ["diff-tl-seg", `is-${s.level || "neutral"}`].join(" ");
-        const tip = `${s.full_range} (${s.duration_text}) · ${sc.toFixed(1)}分 ${s.level_text} · 波动 ${Number(s.vol_bps).toFixed(1)}bps`;
-        return `<button type="button" class="${cls}" data-slot-ts="${s.start_ts}" style="flex:${Math.max(1, Number(s.windows || 1))} 1 0%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="listitem"></button>`;
-      }).join("");
+    ribbonWrap.hidden = activeItems.length === 0;
+    ribbonEl.classList.toggle("is-rounds", isRounds);
+    if (activeItems.length > 0) {
+      const ribHtml = isRounds
+        ? rounds.map((r) => {
+            const sc = Number(r.score || 0);
+            const trapTxt = r.max_loser_pct !== null && r.max_loser_pct !== undefined ? ` · 诱骗 ${r.max_loser_pct}%` : "";
+            const tip = `${r.full_range} · ${sc.toFixed(1)}分 ${r.level_text} (${r.pattern || ""})${trapTxt}`;
+            return `<button type="button" class="diff-tl-seg is-${r.level || "neutral"}" data-slot-ts="${r.start_ts}" style="flex:1 1 0%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="listitem"></button>`;
+          }).join("")
+        : slots.map((s) => {
+            const sc = Number(s.score || 0);
+            const tip = `${s.full_range} (${s.duration_text}) · 综合 ${sc.toFixed(1)}分 ${s.level_text} · ${s.windows} 轮`;
+            return `<button type="button" class="diff-tl-seg is-${s.level || "neutral"}" data-slot-ts="${s.start_ts}" style="flex:${Math.max(1, Number(s.windows || 1))} 1 0%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="listitem"></button>`;
+          }).join("");
       setHtmlIfChanged(ribbonEl, ribHtml);
+
       if (axisEl) {
-        const firstLbl = slots[0]?.start_label || "";
-        const lastLbl = slots[slots.length - 1]?.end_label || "";
-        const ovWin = overall?.windows || 0;
-        const ovVol = overall?.vol_bps !== null && overall?.vol_bps !== undefined
-          ? `${Number(overall.vol_bps).toFixed(1)} bps`
-          : "--";
-        const ovCf = overall?.coinflip_pct !== null && overall?.coinflip_pct !== undefined
-          ? `${Math.round(Number(overall.coinflip_pct))}%`
-          : "--";
+        const firstLbl = activeItems[0]?.start_label || "";
+        const lastLbl = activeItems[activeItems.length - 1]?.end_label || "";
+        const c = overall?.counts || {};
+        const ovWin = overall?.windows || rounds.length || 0;
+        const distTxt = `共 ${ovWin} 轮 · 好赚 ${c.tailwind || 0} / 一般 ${c.neutral || 0} / 偏难 ${c.headwind || 0} / 极难 ${c.severe || 0}`;
         setHtmlIfChanged(
           axisEl,
           `<span class="dts-range">${escapeHtml(firstLbl)} – ${escapeHtml(lastLbl)}</span>` +
           `<span class="dts-sep">·</span>` +
-          `<span>${slots.length} 个阶段 · ${ovWin} 窗 · 均波动 ${ovVol} · 贴线 ${ovCf}</span>`
+          `<span>${distTxt}</span>`
         );
       }
     }
   }
 
   if (tableHead) {
-    tableHead.hidden = slots.length === 0;
+    tableHead.hidden = activeItems.length === 0;
+    tableHead.classList.toggle("is-rounds", isRounds);
+    if (activeItems.length > 0) {
+      const headHtml = isRounds
+        ? `
+          <span>轮次</span>
+          <span>盈利难度</span>
+          <span>盘面形态</span>
+          <span class="is-right" title="盘中败方概率曾冲到的最高值，越高越容易诱骗反杀">反向诱骗</span>
+          <span class="is-right" title="概率曲线穿越 50% 中轴次数">穿线</span>
+          <span class="is-right" title="胜方处于 0.52~0.74 黄金赔率区的停留秒数">黄金买点</span>
+          <span class="is-right">本轮策略</span>
+        `
+        : `
+          <span>时段</span>
+          <span>时长</span>
+          <span>综合难度</span>
+          <span class="is-right">好赚 / 极难</span>
+          <span class="is-right">均诱骗</span>
+          <span class="is-right">均买点</span>
+          <span class="is-right">同期策略</span>
+        `;
+      setHtmlIfChanged(tableHead, headHtml);
+    }
   }
 
-  if (slots.length === 0) {
-    setHtmlIfChanged(grid, `<div class="diff-empty-note">当前尚无已结算 5 分钟窗口，完成首轮结算后将自动按变盘切分阶段</div>`);
+  if (activeItems.length === 0) {
+    setHtmlIfChanged(grid, `<div class="diff-empty-note">当前尚无已结算 5 分钟轮次，完成首轮结算后将自动按轮次计算盈利难度</div>`);
+  } else if (isRounds) {
+    // Latest round on top for instant inspection
+    const revRounds = rounds.slice().reverse();
+    const rowsHtml = revRounds.map((r, idx) => {
+      const sc = Number(r.score || 0);
+      const pct = Math.max(8, Math.min(100, Math.round((sc / 10) * 100)));
+      const curTag = idx === 0 ? `<span class="dr-cur-tag">最新</span>` : "";
+      const trapTxt = r.max_loser_pct !== null && r.max_loser_pct !== undefined ? `${Math.round(Number(r.max_loser_pct))}%` : "--";
+      const crossTxt = r.crosses !== null && r.crosses !== undefined ? `${r.crosses} 次` : "--";
+      const sweetTxt = r.sweet_s !== null && r.sweet_s !== undefined ? `${r.sweet_s}s` : "--";
+      let stratHtml = `<span class="dr-strat-flat">观望</span>`;
+      if (r.traded) {
+        const pnlCls = r.pnl > 1e-4 ? "up" : r.pnl < -1e-4 ? "down" : "";
+        const resTag = r.pnl > 1e-4 ? "胜" : r.pnl < -1e-4 ? "负" : "平";
+        stratHtml = `
+          <span class="dr-strat-meta">${resTag}</span>
+          <strong class="dr-strat-pnl ${pnlCls}">${fmtMoney(r.pnl, true)}</strong>
+        `;
+      }
+      const mobSub = `诱骗 ${trapTxt}${sweetTxt !== "--" ? ` · 买点 ${sweetTxt}` : ""}`;
+      return `
+        <div class="diff-row is-round-row" data-slot-ts="${r.start_ts}" role="listitem" tabindex="0">
+          <div class="dr-col dr-col-time">
+            <span class="dr-range">${escapeHtml(r.label)}</span>
+            ${curTag}
+          </div>
+          <div class="dr-col dr-col-score">
+            <i class="dl-dot is-${r.level || "neutral"}" aria-hidden="true"></i>
+            <strong class="dr-score-val">${sc.toFixed(1)}</strong>
+            <span class="dr-score-lvl">${escapeHtml(r.level_text || "")}</span>
+            <span class="dr-mini-track" aria-hidden="true"><i class="dr-mini-fill is-${r.level || "neutral"}" style="width:${pct}%"></i></span>
+          </div>
+          <div class="dr-col dr-col-pattern">
+            <span class="dr-pattern-txt">${escapeHtml(r.pattern || "--")}</span>
+            <span class="dr-mob-sub">${escapeHtml(mobSub)}</span>
+          </div>
+          <div class="dr-col dr-col-trap is-right">${trapTxt}</div>
+          <div class="dr-col dr-col-cross is-right">${crossTxt}</div>
+          <div class="dr-col dr-col-sweet is-right">${sweetTxt}</div>
+          <div class="dr-col dr-col-strat is-right">${stratHtml}</div>
+        </div>
+      `;
+    }).join("");
+    setHtmlIfChanged(grid, rowsHtml);
   } else {
     const rowsHtml = slots.map((s) => {
       const sc = Number(s.score || 0);
       const pct = Math.max(8, Math.min(100, Math.round((sc / 10) * 100)));
-      const bmTxt = s.brier_market !== null && s.brier_market !== undefined
-        ? Number(s.brier_market).toFixed(3)
-        : "--";
       const curTag = s.is_current ? `<span class="dr-cur-tag">当前</span>` : "";
+      const c = s.counts || {};
+      const distTxt = `${c.tailwind || 0} / ${c.severe || 0} 轮`;
+      const trapTxt = s.avg_max_loser_pct !== null && s.avg_max_loser_pct !== undefined ? `${Math.round(Number(s.avg_max_loser_pct))}%` : "--";
+      const sweetTxt = s.avg_sweet_s !== null && s.avg_sweet_s !== undefined ? `${Math.round(Number(s.avg_sweet_s))}s` : "--";
       let stratHtml = `<span class="dr-strat-flat">观望</span>`;
       if (s.traded > 0) {
         const pnlCls = s.pnl > 1e-4 ? "up" : s.pnl < -1e-4 ? "down" : "";
@@ -1810,8 +1893,9 @@ function renderMarketDifficulty24h(hist) {
           <strong class="dr-strat-pnl ${pnlCls}">${fmtMoney(s.pnl, true)}</strong>
         `;
       }
+      const mobSub = `好赚 ${c.tailwind || 0} · 极难 ${c.severe || 0} / ${s.windows} 轮`;
       return `
-        <div class="diff-row" data-slot-ts="${s.start_ts}" role="listitem" tabindex="0">
+        <div class="diff-row is-phase-row" data-slot-ts="${s.start_ts}" role="listitem" tabindex="0">
           <div class="dr-col dr-col-time">
             <span class="dr-range">${escapeHtml(s.label)}</span>
             ${curTag}
@@ -1823,9 +1907,12 @@ function renderMarketDifficulty24h(hist) {
             <span class="dr-score-lvl">${escapeHtml(s.level_text || "")}</span>
             <span class="dr-mini-track" aria-hidden="true"><i class="dr-mini-fill is-${s.level || "neutral"}" style="width:${pct}%"></i></span>
           </div>
-          <div class="dr-col dr-col-vol is-right">${Number(s.vol_bps).toFixed(1)} <small>bps</small></div>
-          <div class="dr-col dr-col-cf is-right">${Math.round(Number(s.coinflip_pct || 0))}%</div>
-          <div class="dr-col dr-col-bm is-right">${bmTxt}</div>
+          <div class="dr-col dr-col-dist is-right">
+            <span class="dr-desk-val">${distTxt}</span>
+            <span class="dr-mob-sub">${escapeHtml(mobSub)}</span>
+          </div>
+          <div class="dr-col dr-col-trap is-right">${trapTxt}</div>
+          <div class="dr-col dr-col-sweet is-right">${sweetTxt}</div>
           <div class="dr-col dr-col-strat is-right">${stratHtml}</div>
         </div>
       `;
@@ -1852,12 +1939,30 @@ function renderMarketDifficulty24h(hist) {
       }
     });
     panel.addEventListener("click", (e) => {
+      const modeBtn = e.target.closest("[data-diff-view]");
+      if (modeBtn) {
+        const nextMode = modeBtn.dataset.diffView;
+        if (nextMode && nextMode !== _diffViewMode) {
+          _diffViewMode = nextMode;
+          _diffSelectedSlotTs = null;
+          _diffHoverSlotTs = null;
+          if (_diffLastHist) renderMarketDifficulty24h(_diffLastHist);
+        }
+        return;
+      }
       const target = e.target.closest("[data-slot-ts]");
       if (!target) return;
       const ts = Number(target.dataset.slotTs);
       _diffSelectedSlotTs = (_diffSelectedSlotTs === ts) ? null : ts;
       _diffHoverSlotTs = null;
       _syncDifficultyActiveState(panel);
+      // Clicking a bar segment smoothly scrolls the matching row into view
+      if (_diffSelectedSlotTs !== null && target.classList.contains("diff-tl-seg")) {
+        const rowEl = grid.querySelector(`.diff-row[data-slot-ts="${ts}"]`);
+        if (rowEl && typeof rowEl.scrollIntoView === "function") {
+          rowEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      }
     });
   }
 }
