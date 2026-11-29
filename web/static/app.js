@@ -2018,7 +2018,7 @@ function renderMarketDifficulty24h(hist) {
     }).join("");
     const tradedCnt = Number(overall?.traded || 0);
     const tradedItem = `
-      <button type="button" class="ddl-item ddl-traded-chip" data-filter-level="traded" title="胶囊形代表有下注（右上角绿点盈 / 红点亏），点击可一键高亮">
+      <button type="button" class="ddl-item ddl-traded-chip" data-filter-level="traded" title="底带亮白横杠且饱和纯色的方块代表有下注，点击可一键高亮">
         <i class="dl-traded-swatch" aria-hidden="true"></i>
         <span class="ddl-name">有下注</span>
         <strong class="ddl-dur">${tradedCnt} 场</strong>

@@ -7629,10 +7629,10 @@ html[data-theme="dark"] .prob-teal {
 }
 
 .ddb-seg.is-empty    { background: var(--border); opacity: 0.45; cursor: default; }
-.ddb-seg.is-tailwind { background: #04875e; }
-.ddb-seg.is-neutral  { background: #2563eb; }
-.ddb-seg.is-headwind { background: #d95816; }
-.ddb-seg.is-severe   { background: #dc2626; }
+.ddb-seg.is-tailwind { background: #0e9f6e; }
+.ddb-seg.is-neutral  { background: #3b82f6; }
+.ddb-seg.is-headwind { background: #e67a19; }
+.ddb-seg.is-severe   { background: #eb4d55; }
 
 .diff-duration-bar.has-level-filter .ddb-seg {
   opacity: 0.22;
@@ -7713,45 +7713,42 @@ html[data-theme="dark"] .prob-teal {
   flex-shrink: 0;
 }
 
-.dl-dot.is-tailwind { background: #04875e; }
-.dl-dot.is-neutral  { background: #2563eb; }
-.dl-dot.is-headwind { background: #d95816; }
-.dl-dot.is-severe   { background: #dc2626; }
+.dl-dot.is-tailwind { background: #0e9f6e; }
+.dl-dot.is-neutral  { background: #3b82f6; }
+.dl-dot.is-headwind { background: #e67a19; }
+.dl-dot.is-severe   { background: #eb4d55; }
 
-/* Legend swatch matching traded pill (clean capsule + halo status dot, zero black outline) */
+/* Legend swatch matching traded squares (same 5px rectangle + crisp bottom white indicator bar) */
 .dl-traded-swatch {
   position: relative;
   display: inline-block;
-  width: 16px;
+  width: 15px;
   height: 11px;
-  border-radius: 999px;
-  background: #2563eb;
+  border-radius: 3px;
+  background: #3b82f6;
   flex-shrink: 0;
 }
 
 .dl-traded-swatch::after {
   content: "";
   position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #10b981;
-  border: 1.5px solid var(--surface);
+  left: 3px;
+  right: 3px;
+  bottom: 1.5px;
+  height: 2px;
+  border-radius: 999px;
+  background: #ffffff;
 }
 
-/* Clean Inspection Bar with Prev/Next Stepper (Sticky on Mobile) */
+/* Clean Quiet Footer Inspection Line (Matches Dashboard Hairline Rhythm) */
 .diff-inspect-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 36px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border-soft);
+  min-height: 32px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
 }
 
 .diff-inspect-line {
@@ -7936,7 +7933,7 @@ html[data-theme="dark"] .prob-teal {
   min-width: 0;
 }
 
-/* Refined Two-Tier Solid Palette: Calm Matte Squares (Skipped) vs Vivid Elevated Capsules (Traded) */
+/* Unified Institutional 4-Color Solid Palette (Same Shape, Same 4 Hues, Crisp White Text) */
 .dm-cell {
   position: relative;
   display: flex;
@@ -7953,16 +7950,16 @@ html[data-theme="dark"] .prob-teal {
   line-height: 1;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
-  overflow: visible;
+  overflow: hidden;
   cursor: pointer;
   user-select: none;
-  transition: opacity 0.14s ease, filter 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+  transition: opacity 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Quiet Borderless Ghost Slot for Unpopulated Hours (No Spreadsheet Wall) */
+/* Quiet Borderless Ghost Slot for Unpopulated Hours */
 .dm-cell.is-empty {
-  background: rgba(148, 163, 184, 0.11);
+  background: var(--surface-muted);
   color: transparent;
   font-weight: 500;
 }
@@ -7972,51 +7969,48 @@ html[data-theme="dark"] .prob-teal {
   background: var(--accent-soft);
 }
 
-/* Skipped Rounds: Harmonious Muted Architectural Solid Tones (4.3~5.3:1 White Text Contrast) */
-.dm-cell.is-tailwind { background: #2b7a69; color: #ffffff; }
-.dm-cell.is-neutral  { background: #4c6cb0; color: #ffffff; }
-.dm-cell.is-headwind { background: #b86332; color: #ffffff; }
-.dm-cell.is-severe   { background: #b34756; color: #ffffff; }
+/* Skipped Rounds: Calm 74% Tint of the Unified 4 Dashboard Colors + Crisp White Text */
+.dm-cell.is-tailwind { background: rgba(14, 159, 110, 0.72); color: #ffffff; }
+.dm-cell.is-neutral  { background: rgba(59, 130, 246, 0.74); color: #ffffff; }
+.dm-cell.is-headwind { background: rgba(230, 122, 25, 0.74); color: #ffffff; }
+.dm-cell.is-severe   { background: rgba(235, 77, 85, 0.74); color: #ffffff; }
 
-/* Traded Rounds: Unmistakable Pill Shape + Vivid Jewel Color + Soft Elevation + Halo Status Dot */
+/* Traded Rounds: Same Uniform Rectangle + 100% Solid Color + Crisp Bottom White Indicator Bar */
 .dm-cell.is-traded {
-  border-radius: 999px;
-  font-weight: 800;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+  padding-bottom: 4px;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
 }
 
-.dm-cell.is-traded.is-tailwind { background: #04875e; }
-.dm-cell.is-traded.is-neutral  { background: #2563eb; }
-.dm-cell.is-traded.is-headwind { background: #d95816; }
-.dm-cell.is-traded.is-severe   { background: #dc2626; }
+.dm-cell.is-traded.is-tailwind { background: #0e9f6e; }
+.dm-cell.is-traded.is-neutral  { background: #3b82f6; }
+.dm-cell.is-traded.is-headwind { background: #e67a19; }
+.dm-cell.is-traded.is-severe   { background: #eb4d55; }
 
 .dm-cell.is-traded::after {
   content: "";
   position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 2px solid var(--surface);
+  left: 50%;
+  bottom: 3px;
+  width: 14px;
+  height: 2.5px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
   pointer-events: none;
 }
 
-.dm-cell.is-traded.is-tr-win::after  { background: #10b981; }
-.dm-cell.is-traded.is-tr-loss::after { background: #ef4444; }
-.dm-cell.is-traded.is-tr-flat::after { background: #94a3b8; }
-
 .dm-cell:hover {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
 }
 
 .dm-cell.is-empty:hover {
   filter: none;
-  background: rgba(148, 163, 184, 0.22);
+  background: var(--border);
 }
 
 .dm-cell.is-selected {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent);
   z-index: 2;
 }
 
@@ -8028,8 +8022,7 @@ html[data-theme="dark"] .prob-teal {
   opacity: 1;
 }
 
-[data-theme="dark"] .diff-duration-box,
-[data-theme="dark"] .diff-inspect-bar {
+[data-theme="dark"] .diff-duration-box {
   background: rgba(15, 23, 42, 0.36);
 }
 
@@ -8037,9 +8030,15 @@ html[data-theme="dark"] .prob-teal {
   background: rgba(148, 163, 184, 0.08);
 }
 
-[data-theme="dark"] .dm-cell.is-traded {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
-}
+[data-theme="dark"] .dm-cell.is-tailwind { background: rgba(14, 159, 110, 0.56); }
+[data-theme="dark"] .dm-cell.is-neutral  { background: rgba(59, 130, 246, 0.58); }
+[data-theme="dark"] .dm-cell.is-headwind { background: rgba(230, 122, 25, 0.58); }
+[data-theme="dark"] .dm-cell.is-severe   { background: rgba(235, 77, 85, 0.58); }
+
+[data-theme="dark"] .dm-cell.is-traded.is-tailwind { background: #0e9f6e; }
+[data-theme="dark"] .dm-cell.is-traded.is-neutral  { background: #3b82f6; }
+[data-theme="dark"] .dm-cell.is-traded.is-headwind { background: #e67a19; }
+[data-theme="dark"] .dm-cell.is-traded.is-severe   { background: #eb4d55; }
 
 @media (max-width: 1220px) {
   .diff-matrix-axis,
@@ -8150,16 +8149,17 @@ html[data-theme="dark"] .prob-teal {
     text-align: right;
     font-size: 11px;
   }
-  /* Sticky mobile inspection bar so tapping any of the 24 rows stays visible in-place */
+  /* Mobile bottom-pinned inspect footer with prev/next step buttons */
   .diff-inspect-bar {
     position: sticky;
-    top: 56px;
+    bottom: calc(64px + env(safe-area-inset-bottom));
     z-index: 8;
     padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
     background: var(--topbar-bg);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
-    border-color: var(--border);
   }
   .diff-inspect-line {
     font-size: 11.5px;
@@ -8201,12 +8201,13 @@ html[data-theme="dark"] .prob-teal {
     font-size: 10px;
     border-radius: 4px;
   }
+  .dm-cell.is-traded {
+    padding-bottom: 3px;
+  }
   .dm-cell.is-traded::after {
-    width: 7px;
-    height: 7px;
-    top: -1.5px;
-    right: -1.5px;
-    border-width: 1.5px;
+    width: 10px;
+    height: 2px;
+    bottom: 2.5px;
   }
 }
 
