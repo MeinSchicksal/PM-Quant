@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import config
 from core.estimator import compute_adaptive_vol_floor
-from core.policy import _compute_p_fair
-from core.types import OrderBook, SpotState
+from core.policy import _compute_p_fair, plan_decision, required_entry_edge
+from core.types import Decision, OrderBook, Position, SpotState
 from runtime.runner import PaperRunner
 
 
@@ -27,7 +27,18 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
         self.assertEqual(config.VERSION, "v3.6")
         self.assertTrue(config.PARAMS["ENABLE_ADAPTIVE_VOL_FLOOR"])
         self.assertAlmostEqual(config.PARAMS["MIN_MODEL_VOL_BPS"], 14.0, places=4)
-        self.assertAlmostEqual(config.PARAMS["ADAPTIVE_VOL_FLOOR_MIN_BPS"], 11.0, places=4)
+        self.assertAlmostEqual(config.PARAMS["ADAPTIVE_VOL_FLOOR_MIN_BPS"], 7.5, places=4)
+        self.assertTrue(config.PARAMS["ENABLE_LIVE_CHOP_GUARD"])
+        self.assertAlmostEqual(config.PARAMS["CHOP_DEADBAND_BPS"], 1.5, places=4)
+        self.assertEqual(config.PARAMS["CHOP_BLOCK_PYRAMID_CROSSINGS"], 2)
+        self.assertEqual(config.PARAMS["CHOP_ENTRY_EDGE_CROSSINGS"], 3)
+        self.assertAlmostEqual(config.PARAMS["CHOP_ENTRY_EDGE_PREMIUM"], 0.025, places=4)
+        self.assertAlmostEqual(config.PARAMS["ENTRY_MAX_PRICE"], 0.66, places=4)
+        self.assertAlmostEqual(config.PARAMS["PYRAMID_MAX_PRICE"], 0.66, places=4)
+        self.assertAlmostEqual(config.PARAMS["PYRAMID_MIN_PROB_GAIN"], 0.02, places=4)
+        self.assertAlmostEqual(config.PARAMS["PYRAMID_MAX_PROB_DROP"], 0.0, places=4)
+        self.assertAlmostEqual(config.PARAMS["TAKER_IOC_SLIPPAGE_TICKS"], 0.04, places=4)
+        self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.15, places=4)
         self.assertTrue(config.validate_params())
 
         # Invalid min floor > base floor must fail validation
@@ -40,38 +51,44 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.validate_params(bad_mult)
 
+        # Invalid chop params must fail validation
+        with self.assertRaises(ValueError):
+            config.validate_params(dict(config.PARAMS, CHOP_BLOCK_PYRAMID_CROSSINGS=0))
+        with self.assertRaises(ValueError):
+            config.validate_params(dict(config.PARAMS, TAKER_REJECT_COOLDOWN_S=-0.1))
+
     def test_pure_adaptive_vol_floor_math(self):
         # 1. Cold start (< min_windows=6): must strictly stay at base_floor 14.0 bps
         self.assertAlmostEqual(
-            compute_adaptive_vol_floor([6.0, 7.0, 8.0, 7.0, 6.0], base_floor_bps=14.0, min_floor_bps=11.0, mult=1.15, min_windows=6),
+            compute_adaptive_vol_floor([6.0, 7.0, 8.0, 7.0, 6.0], base_floor_bps=14.0, min_floor_bps=7.5, mult=1.15, min_windows=6),
             14.0,
             places=2,
         )
 
-        # 2. Calm weekend regime (RMS ~8.5 bps -> 8.5 * 1.15 = 9.78 -> clamped to 11.0 bps)
+        # 2. Ultra-calm weekend regime (RMS ~5.5 bps -> 5.5 * 1.15 = 6.325 -> clamped to 7.5 bps)
         self.assertAlmostEqual(
-            compute_adaptive_vol_floor([8.5] * 12, base_floor_bps=14.0, min_floor_bps=11.0, mult=1.15, min_windows=6),
-            11.0,
+            compute_adaptive_vol_floor([5.5] * 12, base_floor_bps=14.0, min_floor_bps=7.5, mult=1.15, min_windows=6),
+            7.5,
             places=2,
         )
 
-        # 3. Intermediate regime (RMS = 10.8 bps -> 10.8 * 1.15 = 12.42 bps)
+        # 3. Calm regime matching 11/29 median (RMS = 8.0 bps -> 8.0 * 1.15 = 9.20 bps)
         self.assertAlmostEqual(
-            compute_adaptive_vol_floor([10.8] * 10, base_floor_bps=14.0, min_floor_bps=11.0, mult=1.15, min_windows=6),
-            12.42,
+            compute_adaptive_vol_floor([8.0] * 10, base_floor_bps=14.0, min_floor_bps=7.5, mult=1.15, min_windows=6),
+            9.20,
             places=2,
         )
 
         # 4. Active weekday regime (RMS >= 12.5 bps -> 12.5 * 1.15 = 14.375 -> clamped to 14.0 bps)
         self.assertAlmostEqual(
-            compute_adaptive_vol_floor([15.0] * 12, base_floor_bps=14.0, min_floor_bps=11.0, mult=1.15, min_windows=6),
+            compute_adaptive_vol_floor([15.0] * 12, base_floor_bps=14.0, min_floor_bps=7.5, mult=1.15, min_windows=6),
             14.0,
             places=2,
         )
 
         # 5. Disabled toggle strictly returns base_floor
         self.assertAlmostEqual(
-            compute_adaptive_vol_floor([5.0] * 12, base_floor_bps=14.0, min_floor_bps=11.0, enabled=False),
+            compute_adaptive_vol_floor([5.0] * 12, base_floor_bps=14.0, min_floor_bps=7.5, enabled=False),
             14.0,
             places=2,
         )
@@ -98,31 +115,101 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
                 })
             summary.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-            # Restart loads summary.jsonl and immediately warms adaptive floor to 11.0 bps
+            # Restart loads summary.jsonl and immediately warms adaptive floor to 8.0 * 1.15 = 9.20 bps
             runner = PaperRunner(ledger_dir=tmp)
-            self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now), 11.0, places=2)
+            self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now), 9.20, places=2)
 
             # After an 8-hour outage, stale windows must expire and revert safely to 14.0 bps
             self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now + 8 * 3600.0), 14.0, places=2)
 
-            # Fast-attack check: if live realized_vol_bps spikes to 26.0, P* immediately uses 26.0, never 11.0
-            spot_calm = SpotState(timestamp=t_now + 100.0, price=65065.0, open_price=65000.0, realized_vol_bps=8.0)
+            # Fast-attack check: if live realized_vol_bps spikes to 26.0, P* immediately uses 26.0, never 7.5
+            spot_calm = SpotState(timestamp=t_now + 100.0, price=65065.0, open_price=65000.0, realized_vol_bps=7.0)
             spot_spike = SpotState(timestamp=t_now + 100.0, price=65065.0, open_price=65000.0, realized_vol_bps=26.0)
-            p_calm_11 = _compute_p_fair(spot_calm, 150.0, dict(config.PARAMS, EFFECTIVE_VOL_FLOOR_BPS=11.0))
+            p_calm_75 = _compute_p_fair(spot_calm, 150.0, dict(config.PARAMS, EFFECTIVE_VOL_FLOOR_BPS=7.5))
             p_calm_14 = _compute_p_fair(spot_calm, 150.0, dict(config.PARAMS, EFFECTIVE_VOL_FLOOR_BPS=14.0))
-            p_spike = _compute_p_fair(spot_spike, 150.0, dict(config.PARAMS, EFFECTIVE_VOL_FLOOR_BPS=11.0))
-            self.assertGreater(p_calm_11, p_calm_14, "Lower adaptive floor in calm regime should produce sharper P*")
+            p_spike = _compute_p_fair(spot_spike, 150.0, dict(config.PARAMS, EFFECTIVE_VOL_FLOOR_BPS=7.5))
+            self.assertGreater(p_calm_75, p_calm_14, "Lower adaptive floor in calm regime should produce sharper P*")
             self.assertLess(p_spike, p_calm_14, "Live vol spike must instantly override low adaptive floor (fast-attack)")
 
-            # Step writes effective_vol_floor_bps into live.json
+            # Step writes effective_vol_floor_bps and chop_crossings into live.json
             runner.start_window(f"btc-updown-5m-{int(t_now)}", t_now, t_now + 300.0, 65000.0)
             with patch("runtime.runner.plan_decision") as mock_pd:
-                mock_pd.return_value = config.PARAMS and __import__("core.types", fromlist=["Decision"]).Decision(action="wait", reason="w")
+                mock_pd.return_value = Decision(action="wait", reason="w")
                 runner.step(t_now + 50.0, spot_calm, _book(0.49, 0.51, t=t_now + 50.0), _book(0.49, 0.51, t=t_now + 50.0), replay_mode=False)
                 passed_params = mock_pd.call_args[0][6]
-                self.assertAlmostEqual(passed_params["EFFECTIVE_VOL_FLOOR_BPS"], 11.0, places=2)
+                self.assertAlmostEqual(passed_params["EFFECTIVE_VOL_FLOOR_BPS"], 9.20, places=2)
+                self.assertEqual(passed_params["REALIZED_CHOP_CROSSINGS"], 0)
             live = json.loads((tmp / "live.json").read_text(encoding="utf-8"))
-            self.assertAlmostEqual(live["effective_vol_floor_bps"], 11.0, places=2)
+            self.assertAlmostEqual(live["effective_vol_floor_bps"], 9.20, places=2)
+            self.assertEqual(live["chop_crossings"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_v36_live_chop_guard_blocks_pyramid_lifts_entry_edge_and_preserves_flip(self):
+        # 1. Live chop crossing counter deadband & resume behavior
+        tmp = Path(tempfile.mkdtemp(prefix="pm_v36_chop_"))
+        try:
+            runner = PaperRunner(ledger_dir=tmp)
+            runner.start_window("btc-updown-5m-1800020000", 1800020000.0, 1800020300.0, 65000.0)
+            # Micro jitter within +-1.5 bps deadband must NOT count as crossings
+            for rb in (0.5, -0.8, 1.2, -1.4, 0.0):
+                runner._update_live_chop_crossings(rb)
+            self.assertEqual(runner._chop_crossings, 0)
+            # Clean excursions beyond +-1.5 bps trigger crossings accurately
+            for rb in (2.5, 0.4, 3.0, -2.5, -0.5, 2.2, -3.0):
+                runner._update_live_chop_crossings(rb)
+            self.assertEqual(runner._chop_crossings, 3)
+
+            # 2. required_entry_edge adds +0.025 when REALIZED_CHOP_CROSSINGS >= 3
+            e_clean = required_entry_edge(0.50, 150.0, 0.035, dict(config.PARAMS, REALIZED_CHOP_CROSSINGS=2), vol_bps=14.0)
+            e_chop = required_entry_edge(0.50, 150.0, 0.035, dict(config.PARAMS, REALIZED_CHOP_CROSSINGS=3), vol_bps=14.0)
+            self.assertAlmostEqual(e_chop - e_clean, 0.025, places=6)
+
+            # 3. Pyramid add requires true trend strengthening (p_fair >= entry_prob + 0.02) AND chop < 2
+            pos_up = Position(shares=5.0, cash=2.60)  # avg 0.52
+            pos_dn = Position(0.0, 0.0)
+            b_up = _book(0.54, 0.56, t=1800020150.0)
+            b_dn = _book(0.43, 0.45, t=1800020150.0)
+            spot_ok = SpotState(timestamp=1800020150.0, price=65040.0, open_price=65000.0, realized_vol_bps=14.0)
+            base_pyr_p = dict(
+                config.PARAMS,
+                ENTRY_SIDE_PROB=0.63,
+                SECONDS_SINCE_LAST_ENTRY=15.0,
+                REALIZED_CHOP_CROSSINGS=1,
+            )
+            # p_fair=0.64 (+1% < +2% required) -> blocked against flat/weak averaging
+            d_weak = plan_decision(pos_up, pos_dn, b_up, b_dn, spot_ok, tau_s=150.0, params=base_pyr_p, p_fair=0.64, entries_count=1)
+            self.assertEqual(d_weak.action, "wait")
+            # p_fair=0.66 (+3% >= +2% required) and chop=1 -> allowed!
+            d_strong = plan_decision(pos_up, pos_dn, b_up, b_dn, spot_ok, tau_s=150.0, params=base_pyr_p, p_fair=0.66, entries_count=1)
+            self.assertEqual(d_strong.action, "taker_buy")
+            self.assertEqual(d_strong.intent, "pyramid_add")
+            # Same strong p_fair=0.66, but chop=2 -> Live Chop Guard blocks pyramid add!
+            d_chop_pyr = plan_decision(
+                pos_up, pos_dn, b_up, b_dn, spot_ok, tau_s=150.0,
+                params=dict(base_pyr_p, REALIZED_CHOP_CROSSINGS=2), p_fair=0.66, entries_count=1,
+            )
+            self.assertEqual(d_chop_pyr.action, "wait")
+
+            # 4. Reversal flip escape hatch MUST remain open even when chop_crossings >= 3
+            b_up_lose = _book(0.39, 0.41, t=1800020200.0)
+            b_dn_win = _book(0.58, 0.60, t=1800020200.0)
+            d_flip = plan_decision(
+                pos_up, pos_dn, b_up_lose, b_dn_win, spot_ok, tau_s=100.0,
+                params=dict(base_pyr_p, REALIZED_CHOP_CROSSINGS=4), p_fair=0.32, entries_count=1,
+            )
+            self.assertEqual(d_flip.action, "taker_buy")
+            self.assertEqual(d_flip.side, "Down")
+            self.assertEqual(d_flip.intent, "reversal_flip")
+
+            # 5. Entry price cap tightened to $0.66: $0.68 ask must be rejected even with high P*
+            b_up_hi = _book(0.66, 0.68, t=1800020150.0)
+            b_dn_lo = _book(0.31, 0.33, t=1800020150.0)
+            d_hi = plan_decision(
+                Position(0.0, 0.0), Position(0.0, 0.0), b_up_hi, b_dn_lo, spot_ok,
+                tau_s=150.0, params=dict(config.PARAMS, REALIZED_CHOP_CROSSINGS=0), p_fair=0.80, entries_count=0,
+            )
+            self.assertEqual(d_hi.action, "wait")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

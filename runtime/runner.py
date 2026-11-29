@@ -269,6 +269,8 @@ class PaperRunner:
         self.window_unwound = False
         self._ext_div_since_up = None
         self._ext_div_since_dn = None
+        self._chop_crossings = 0
+        self._chop_last_sign = 0
         self._last_basis_poly_px = None
         self._last_basis_poly_t = 0.0
         self._last_hist_t = 0.0
@@ -336,7 +338,7 @@ class PaperRunner:
         base_floor = float(config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0))
         if not bool(config.PARAMS.get("ENABLE_ADAPTIVE_VOL_FLOOR", True)):
             return round(base_floor, 2)
-        min_floor = float(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 11.0))
+        min_floor = float(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 7.5))
         win_n = max(1, int(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_WINDOW", 12)))
         min_win = max(1, int(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MIN_WINDOWS", 6)))
         mult = float(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MULT", 1.15))
@@ -415,6 +417,8 @@ class PaperRunner:
         self._ext_div_since_dn = None
         self._ext_div_last_seen_up = None
         self._ext_div_last_seen_dn = None
+        self._chop_crossings = 0
+        self._chop_last_sign = 0
         self.entries_count = 0
         self.flips_count = 0
         self.last_flip_side = None
@@ -456,6 +460,24 @@ class PaperRunner:
         self._active_leg_entry_prob = None
         if resume_from_live:
             self._try_resume_from_live(slug)
+
+    def _update_live_chop_crossings(self, ret_bps: float) -> int:
+        """Track zero-look-ahead live spot open-price crossings with a deadband (v3.6 Live Chop Guard)."""
+        if not math.isfinite(ret_bps):
+            return int(getattr(self, "_chop_crossings", 0))
+        deadband = max(0.0, float(config.PARAMS.get("CHOP_DEADBAND_BPS", 1.5) or 0.0))
+        if ret_bps >= deadband + 1e-9:
+            sign = 1
+        elif ret_bps <= -(deadband + 1e-9):
+            sign = -1
+        else:
+            sign = 0
+        if sign != 0:
+            prev = int(getattr(self, "_chop_last_sign", 0))
+            if prev != 0 and sign != prev:
+                self._chop_crossings = int(getattr(self, "_chop_crossings", 0)) + 1
+            self._chop_last_sign = sign
+        return int(getattr(self, "_chop_crossings", 0))
 
     @staticmethod
     def _compact_price_history(hist: list, max_points: int = 1500) -> list:
@@ -616,6 +638,19 @@ class PaperRunner:
                     continue
             if buf:
                 self._spot_buf = buf
+            for pt in self.price_history:
+                try:
+                    rb = float(pt.get("return_bps", 0.0) or 0.0)
+                    if math.isfinite(rb):
+                        self._update_live_chop_crossings(rb)
+                except (TypeError, ValueError):
+                    continue
+        try:
+            saved_chop = int(raw.get("chop_crossings", 0) or 0)
+            if saved_chop > self._chop_crossings:
+                self._chop_crossings = saved_chop
+        except (TypeError, ValueError):
+            pass
 
         try:
             saved_basis = raw.get("basis_ema")
@@ -1315,6 +1350,12 @@ class PaperRunner:
         bin_open = float(getattr(self, "binance_open_price", 0.0) or 0.0)
         bin_bps = ((bin_px - bin_open) / bin_open) * 10000.0 if (bin_open > 0 and bin_px > 0) else 0.0
         poly_bps = ((poly_px - open_px) / open_px) * 10000.0 if (poly_px and open_px > 0) else 0.0
+        if not spot_stale and bin_px > 0:
+            if basis_ready and self._basis_ema is not None and open_px > 0:
+                chop_ret_bps = (((bin_px - float(self._basis_ema)) - open_px) / open_px) * 10000.0
+            else:
+                chop_ret_bps = bin_bps
+            self._update_live_chop_crossings(chop_ret_bps)
 
         ref_px = bin_px or (poly_px or open_px)
         if ref_px > 0:
@@ -1646,6 +1687,7 @@ class PaperRunner:
         eval_params = dict(
             config.PARAMS,
             EFFECTIVE_VOL_FLOOR_BPS=eff_vol_floor,
+            REALIZED_CHOP_CROSSINGS=int(getattr(self, "_chop_crossings", 0)),
             AVAILABLE_CAPITAL=available_cap,
             COMMITTED_WINDOW_COST=committed_cost,
             HELD_LEG_COST=held_leg_cost,
@@ -1696,7 +1738,7 @@ class PaperRunner:
         elif (
             async_taker_delay
             and float(getattr(self, "_last_taker_reject_t", 0.0) or 0.0) > 0.0
-            and (now - float(getattr(self, "_last_taker_reject_t", 0.0) or 0.0)) < float(config.PARAMS.get("TAKER_REJECT_COOLDOWN_S", 0.5))
+            and (now - float(getattr(self, "_last_taker_reject_t", 0.0) or 0.0)) < float(config.PARAMS.get("TAKER_REJECT_COOLDOWN_S", 0.15))
         ):
             decision = Decision(action="wait", reason="Taker IOC 拒单短暂冷却中，防连续滑点重试")
         elif is_deadman_active:
@@ -2578,6 +2620,7 @@ class PaperRunner:
             "poly_return_bps": round(poly_bps, 2),      # Poly TWAP vs Poly strike
             "realized_vol_bps": round(getattr(spot, "realized_vol_bps", 15.0), 2),
             "effective_vol_floor_bps": round(float(getattr(self, "_effective_vol_floor_bps", config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0))), 2),
+            "chop_crossings": int(getattr(self, "_chop_crossings", 0)),
             "regime": micro_regime,
             "micro_regime": micro_regime,
             "snr": snr,

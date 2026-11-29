@@ -46,7 +46,8 @@ PARAMS = {
     "LATENCY_MAX_S": 2.50,
     "LATENCY_JITTER_PCT": 0.15,
     "TAKER_FEE_RATE": 0.07,           # Conservative crypto taker fee coefficient: rate * p * (1-p); makers pay zero
-    "TAKER_IOC_SLIPPAGE_TICKS": 0.02, # Pre-submission IOC limit cap above signal ask (+$0.02), bounded by exact net edge
+    "TAKER_IOC_SLIPPAGE_TICKS": 0.04, # v3.6: 放宽至 +$0.04 滑点上限（仍由 _compute_ioc_buy_limit 逐 tick 硬锁正净边际与价格上限，抓回厚边际顺风飞单）
+    "TAKER_REJECT_COOLDOWN_S": 0.15,  # v3.6: Taker IOC 拒单重估冷却由 0.50s 缩短至 0.15s，防快行情干等半秒错失二次入场
     "QUEUE_CANCEL_CONSERVATIVE_MULT": 1.03,  # Conservative 3% buffer on physical L2 depth cap (never looser than reality)
     "BOOK_CONSISTENCY_TOLERANCE": 0.015,     # Allow 1-tick async WS frame jitter across Up/Down streams (still blocks arb/cross)
 
@@ -60,7 +61,7 @@ PARAMS = {
     "ENTRY_MAX_TAU_S": 280.0,         # Entry active window: start 20s after open (tau in [15s, 280s])
     "ENTRY_MIN_PROB": 0.53,           # Primary leading-side probability threshold
     "ENTRY_MIN_PRICE": 0.20,          # Avoid deep out-of-the-money lottery tickets
-    "ENTRY_MAX_PRICE": 0.74,          # Avoid >$0.74 low-payoff high-price traps (v3.2 baseline)
+    "ENTRY_MAX_PRICE": 0.66,          # v3.6: 与加仓上限统一收紧至 $0.66，剔除 >$0.66 低赔率高价陷阱（实盘 11/29 >$0.65 首仓胜率 33% 净亏）
     "MIN_MAKER_EDGE": 0.055,          # Thick safety cushion for zero-fee Maker bids (strictly > MIN_TAKER_EDGE)
     "MIN_HOLD_MAKER_EDGE": 0.020,     # Pull resting Maker quote if live edge decays below 2.0%
     "MIN_TAKER_EDGE": 0.035,          # Post-fee Taker IOC net-edge threshold (v3.2 baseline)
@@ -107,9 +108,10 @@ PARAMS = {
     "PYRAMID_MAX_TAU_S": 240.0,       # 早盘前 60s 严禁加仓到 10 股，释放 60s 后中盘趋势加仓窗口
     "PYRAMID_MIN_TAU_S": 30.0,        # 尾盘最后 30s 禁止顺势加仓
     "PYRAMID_MIN_PROB": 0.54,         # 己侧概率保持健康（防反转低价送钱）
-    "PYRAMID_MAX_PROB_DROP": 0.06,    # 相对首仓开仓 P* 下跌不得超 6%，防止反转下跌途中摊平送钱
+    "PYRAMID_MAX_PROB_DROP": 0.0,     # v3.6: 严禁下跌途中逆势摊平（旧 0.06 允许概率跌 6% 仍加仓）
+    "PYRAMID_MIN_PROB_GAIN": 0.02,    # v3.6: 真·顺势加仓：要求当前 P* 至少比首仓开仓 P* 提升 +2%，确认走顺浮盈再加码
     "PYRAMID_MIN_PRICE": 0.20,
-    "PYRAMID_MAX_PRICE": 0.65,        # v3.5: 3日伦敦实测 >$0.65 加仓19笔实亏-$12.25(0.66-0.68亏-$12.37, 0.69-0.74仅+$0.12)，锁定加仓上限$0.65保赔率压回撤
+    "PYRAMID_MAX_PRICE": 0.66,        # v3.6: 与 ENTRY_MAX_PRICE=$0.66 对齐，消除“能开首仓不能加仓”的规则割裂并守住赔率底线
     "PYRAMID_MAX_ABOVE_AVG": 0.15,    # 允许合理顺势加仓（防极端追高但不误杀趋势确认加仓）
     "PYRAMID_MAX_SPREAD": 0.08,
     "PYRAMID_MIN_MAKER_EDGE": 0.06,
@@ -150,13 +152,22 @@ PARAMS = {
     "MIN_MODEL_VOL_BPS": 14.0,        # 高波/冷启动默认 5 分钟 BTC 波动率下限 (~14 bps); prevents Phi(d) saturation
     # v3.6 Slow Adaptive Volatility Floor (Fast-Attack, Slow-Decay Envelope):
     # - 向上零延迟：盘中实时波动飙升立刻走 realized_vol_bps (max(live_vol, eff_floor))
-    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 11.0 bps
-    #   释放周末/缩量低波市被过度压扁的 P* 错价机会，同时在平日欧美盘高波下自动锁回 14.0 bps 防抢跑
+    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 7.5 bps
+    #   贴合低波市真实物理波动率（11/29 12窗中位 RMS 仅 6.83 bps），释放被压扁的单边顺风局，高波时自动锁回 14.0 bps 防抢跑
     "ENABLE_ADAPTIVE_VOL_FLOOR": True,
-    "ADAPTIVE_VOL_FLOOR_MIN_BPS": 11.0,
+    "ADAPTIVE_VOL_FLOOR_MIN_BPS": 7.5,
     "ADAPTIVE_VOL_FLOOR_WINDOW": 12,
     "ADAPTIVE_VOL_FLOOR_MIN_WINDOWS": 6,
     "ADAPTIVE_VOL_FLOOR_MULT": 1.15,
+    # v3.6 Live Chop Guard (盘中实时穿线绞肉机探测，零未来函数):
+    # 实时统计本轮现货（基差校正后）带死区穿越开盘价次数：
+    # - >=2 次：确认进入拉锯战，直接禁止顺势加仓（精准砍掉极难局双倍人头，保留保本 Flip 逃生通道）
+    # - >=3 次：确认进入绞肉机模式，新开仓所需净边际额外抬高 +2.5%
+    "ENABLE_LIVE_CHOP_GUARD": True,
+    "CHOP_DEADBAND_BPS": 1.5,
+    "CHOP_BLOCK_PYRAMID_CROSSINGS": 2,
+    "CHOP_ENTRY_EDGE_CROSSINGS": 3,
+    "CHOP_ENTRY_EDGE_PREMIUM": 0.025,
 
     # 5. Lifecycle & Account-Level Watchdog Boundaries (纸面验证阶段关闭熔断，完整暴露策略原生下限)
     "ENABLE_CIRCUIT_BREAKER": False,
@@ -233,7 +244,7 @@ def validate_params(params=None):
         errors.append("MIN_LOTS exceeds MAX_LOTS")
     if p["ENTRY_MIN_PRICE"] > p["ENTRY_MAX_PRICE"]:
         errors.append("ENTRY_MIN_PRICE exceeds ENTRY_MAX_PRICE")
-    if float(p.get("PYRAMID_MIN_PRICE", 0.20)) > float(p.get("PYRAMID_MAX_PRICE", 0.65)):
+    if float(p.get("PYRAMID_MIN_PRICE", 0.20)) > float(p.get("PYRAMID_MAX_PRICE", 0.66)):
         errors.append("PYRAMID_MIN_PRICE exceeds PYRAMID_MAX_PRICE")
     if float(p.get("FLIP_MIN_PRICE", 0.20)) > float(p.get("FLIP_MAX_PRICE", 0.64)):
         errors.append("FLIP_MIN_PRICE exceeds FLIP_MAX_PRICE")
@@ -246,10 +257,20 @@ def validate_params(params=None):
         )
     if float(p.get("MIN_MODEL_VOL_BPS", 14.0)) <= 0.0:
         errors.append("MIN_MODEL_VOL_BPS must be positive")
-    af_min = float(p.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 11.0))
+    af_min = float(p.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 7.5))
     af_base = float(p.get("MIN_MODEL_VOL_BPS", 14.0))
     if af_min <= 0.0 or af_min > af_base + 1e-9:
         errors.append(f"ADAPTIVE_VOL_FLOOR_MIN_BPS={af_min} must lie in (0, MIN_MODEL_VOL_BPS={af_base}]")
+    if float(p.get("CHOP_DEADBAND_BPS", 1.5)) < 0.0:
+        errors.append("CHOP_DEADBAND_BPS must be non-negative")
+    if int(p.get("CHOP_BLOCK_PYRAMID_CROSSINGS", 2)) < 1:
+        errors.append("CHOP_BLOCK_PYRAMID_CROSSINGS must be >= 1")
+    if int(p.get("CHOP_ENTRY_EDGE_CROSSINGS", 3)) < 1:
+        errors.append("CHOP_ENTRY_EDGE_CROSSINGS must be >= 1")
+    if float(p.get("CHOP_ENTRY_EDGE_PREMIUM", 0.025)) < 0.0:
+        errors.append("CHOP_ENTRY_EDGE_PREMIUM must be non-negative")
+    if float(p.get("TAKER_REJECT_COOLDOWN_S", 0.15)) < 0.0:
+        errors.append("TAKER_REJECT_COOLDOWN_S must be non-negative")
     af_win = int(p.get("ADAPTIVE_VOL_FLOOR_WINDOW", 12))
     af_min_win = int(p.get("ADAPTIVE_VOL_FLOOR_MIN_WINDOWS", 6))
     if af_min_win < 1 or af_win < af_min_win:

@@ -59,7 +59,14 @@ def required_entry_edge(
         if float(vol_bps) > vol_pivot and vol_slope > 0.0 and vol_max_prem > 0.0:
             vol_prem = min(vol_max_prem, (float(vol_bps) - vol_pivot) * vol_slope)
 
-    return float(base_edge) + px_prem + tau_prem + vol_prem
+    chop_prem = 0.0
+    if bool(params.get("ENABLE_LIVE_CHOP_GUARD", False)):
+        chop_x = int(params.get("REALIZED_CHOP_CROSSINGS", 0) or 0)
+        chop_min_x = int(params.get("CHOP_ENTRY_EDGE_CROSSINGS", 3) or 3)
+        if chop_x >= chop_min_x:
+            chop_prem = max(0.0, float(params.get("CHOP_ENTRY_EDGE_PREMIUM", 0.025) or 0.0))
+
+    return float(base_edge) + px_prem + tau_prem + vol_prem + chop_prem
 
 
 def _effective_adverse_spot_thresh(live_vol: float, params: Dict[str, float]) -> float:
@@ -494,10 +501,20 @@ def _plan_inventory_management(
         )
         entry_side_prob = params.get("ENTRY_SIDE_PROB")
         max_prob_drop = float(params.get("PYRAMID_MAX_PROB_DROP", 0.0) or 0.0)
+        min_prob_gain = float(params.get("PYRAMID_MIN_PROB_GAIN", 0.0) or 0.0)
         prob_not_deteriorated = (
             entry_side_prob is None
             or max_prob_drop <= 0.0
             or (float(entry_side_prob) - p_fair_held) <= max_prob_drop + 1e-6
+        )
+        prob_strengthened = (
+            entry_side_prob is None
+            or min_prob_gain <= 0.0
+            or (p_fair_held - float(entry_side_prob)) >= min_prob_gain - 1e-6
+        )
+        chop_pyr_ok = (
+            (not bool(params.get("ENABLE_LIVE_CHOP_GUARD", False)))
+            or int(params.get("REALIZED_CHOP_CROSSINGS", 0) or 0) < int(params.get("CHOP_BLOCK_PYRAMID_CROSSINGS", 2) or 2)
         )
         basis_add_ok = (
             not params.get("REQUIRE_STRIKE_AND_BASIS", False)
@@ -510,6 +527,8 @@ def _plan_inventory_management(
             and pyr_taker_ok
             and pyr_cooldown_ok
             and prob_not_deteriorated
+            and prob_strengthened
+            and chop_pyr_ok
             and (allow_reentry_after_unwind or not window_unwound)
             and bool(params.get("ENABLE_PYRAMID_ADD", False))
             and (allow_add_after_flip or opp_shares < 1e-4)
@@ -1029,6 +1048,11 @@ def plan_decision(
         side_min_taker_edge = min_taker_edge
         side_use_dyn_edge = True
         if is_post_flip_pair_reentry:
+            if (
+                bool(params.get("ENABLE_LIVE_CHOP_GUARD", False))
+                and int(params.get("REALIZED_CHOP_CROSSINGS", 0) or 0) >= int(params.get("CHOP_BLOCK_PYRAMID_CROSSINGS", 2) or 2)
+            ):
+                continue
             if locked_post_flip_side is not None and side != locked_post_flip_side:
                 if flips_used_top >= max_flips_top or not flip_allow_multi_top:
                     continue
@@ -1037,6 +1061,9 @@ def plan_decision(
             ent_prob_pf = params.get("ENTRY_SIDE_PROB")
             max_drop_pf = float(params.get("PYRAMID_MAX_PROB_DROP", 0.0) or 0.0)
             if ent_prob_pf is not None and max_drop_pf > 0.0 and (float(ent_prob_pf) - p_side) > max_drop_pf + 1e-6:
+                continue
+            min_gain_pf = float(params.get("PYRAMID_MIN_PROB_GAIN", 0.0) or 0.0)
+            if ent_prob_pf is not None and min_gain_pf > 0.0 and (p_side - float(ent_prob_pf)) < min_gain_pf - 1e-6:
                 continue
             side_pos_avg = pos_up.avg_price if side == "Up" else pos_down.avg_price
             side_min_px = float(params.get("PYRAMID_MIN_PRICE", min_entry_px))
