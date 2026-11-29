@@ -7629,10 +7629,10 @@ html[data-theme="dark"] .prob-teal {
 }
 
 .ddb-seg.is-empty    { background: var(--border); opacity: 0.45; cursor: default; }
-.ddb-seg.is-tailwind { background: #058a5e; }
+.ddb-seg.is-tailwind { background: #04875e; }
 .ddb-seg.is-neutral  { background: #2563eb; }
-.ddb-seg.is-headwind { background: #c26408; }
-.ddb-seg.is-severe   { background: #d92d3b; }
+.ddb-seg.is-headwind { background: #d95816; }
+.ddb-seg.is-severe   { background: #dc2626; }
 
 .diff-duration-bar.has-level-filter .ddb-seg {
   opacity: 0.22;
@@ -7713,37 +7713,32 @@ html[data-theme="dark"] .prob-teal {
   flex-shrink: 0;
 }
 
-.dl-dot.is-tailwind { background: #058a5e; }
+.dl-dot.is-tailwind { background: #04875e; }
 .dl-dot.is-neutral  { background: #2563eb; }
-.dl-dot.is-headwind { background: #c26408; }
-.dl-dot.is-severe   { background: #d92d3b; }
+.dl-dot.is-headwind { background: #d95816; }
+.dl-dot.is-severe   { background: #dc2626; }
 
-/* Legend swatch matching traded cells (dark frame + corner dog-ear) */
+/* Legend swatch matching traded pill (clean capsule + halo status dot, zero black outline) */
 .dl-traded-swatch {
   position: relative;
   display: inline-block;
-  width: 12px;
-  height: 10px;
-  border-radius: 2.5px;
+  width: 16px;
+  height: 11px;
+  border-radius: 999px;
   background: #2563eb;
-  box-shadow: inset 0 0 0 1.8px #0f172a;
-  overflow: hidden;
   flex-shrink: 0;
 }
 
 .dl-traded-swatch::after {
   content: "";
   position: absolute;
-  top: 0;
-  right: 0;
-  width: 0;
-  height: 0;
-  border-top: 5px solid #ffffff;
-  border-left: 5px solid transparent;
-}
-
-[data-theme="dark"] .dl-traded-swatch {
-  box-shadow: inset 0 0 0 1.8px #f8fafc;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  border: 1.5px solid var(--surface);
 }
 
 /* Clean Inspection Bar with Prev/Next Stepper (Sticky on Mobile) */
@@ -7831,18 +7826,18 @@ html[data-theme="dark"] .prob-teal {
   border-color: var(--border-strong);
 }
 
-/* 288 Five-Minute Cells Matrix (Desktop: 12 Rows x 2 Explicit Hours; Mobile: 24 Rows x 1 Hour) */
+/* 288 Five-Minute Cells Matrix (Desktop: 00-11h | 12-23h Chronological; 15m Quarter Grouping) */
 .diff-matrix-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .diff-matrix-axis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 14px;
-  padding-bottom: 6px;
+  gap: 0 18px;
+  padding-bottom: 7px;
   border-bottom: 1px solid var(--border);
   font-variant-numeric: tabular-nums;
   user-select: none;
@@ -7850,14 +7845,14 @@ html[data-theme="dark"] .prob-teal {
 
 .dma-hour-axis {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-columns: 58px minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .dma-hour-axis-2 {
-  padding-left: 14px;
+  padding-left: 18px;
   border-left: 1px solid var(--border-soft);
 }
 
@@ -7865,65 +7860,83 @@ html[data-theme="dark"] .prob-teal {
   font-size: 11px;
   font-weight: 600;
   color: var(--caption);
+  white-space: nowrap;
 }
 
 .dma-mins {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 4px;
-  text-align: center;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  text-align: left;
+  padding-left: 2px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--label);
-}
-
-.dma-mins .is-minor {
-  font-weight: 500;
   color: var(--caption);
-  opacity: 0.78;
 }
 
 .diff-matrix-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 14px;
+  gap: 0 18px;
+}
+
+.dm-half-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.dm-half-pm {
+  padding-left: 18px;
+  border-left: 1px solid var(--border-soft);
 }
 
 .dm-hour-block {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-columns: 58px minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-}
-
-.dm-hour-block.is-odd {
-  padding-left: 14px;
-  border-left: 1px solid var(--border-soft);
 }
 
 .dm-hr-lbl {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
+  font-weight: 500;
+  color: var(--caption);
+  opacity: 0.72;
   font-variant-numeric: tabular-nums;
   user-select: none;
   white-space: nowrap;
 }
 
+.dm-hour-block.has-data .dm-hr-lbl {
+  font-weight: 700;
+  color: var(--ink);
+  opacity: 1;
+}
+
 .dm-hour-block.is-current-hour .dm-hr-lbl {
   color: var(--accent);
   font-weight: 700;
+  opacity: 1;
 }
 
 .dm-hr-cells {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
   min-width: 0;
 }
 
-/* High-Contrast Solid Semantic Cells (WCAG AA >= 4.5:1 White Text) */
+.dm-qtr {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  min-width: 0;
+}
+
+/* Refined Two-Tier Solid Palette: Calm Matte Squares (Skipped) vs Vivid Elevated Capsules (Traded) */
 .dm-cell {
   position: relative;
   display: flex;
@@ -7936,20 +7949,20 @@ html[data-theme="dark"] .prob-teal {
   border-radius: 5px;
   font-family: var(--font-sans);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
-  overflow: hidden;
+  overflow: visible;
   cursor: pointer;
   user-select: none;
-  transition: opacity 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+  transition: opacity 0.14s ease, filter 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Quiet Borderless Ghost Slot for Unpopulated Hours (No Spreadsheet Wall) */
 .dm-cell.is-empty {
-  background: #f1f5f9;
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.11);
   color: transparent;
   font-weight: 500;
 }
@@ -7959,55 +7972,39 @@ html[data-theme="dark"] .prob-teal {
   background: var(--accent-soft);
 }
 
-.dm-cell.is-tailwind {
-  background: #058a5e;
-  color: #ffffff;
-}
+/* Skipped Rounds: Harmonious Muted Architectural Solid Tones (4.3~5.3:1 White Text Contrast) */
+.dm-cell.is-tailwind { background: #2b7a69; color: #ffffff; }
+.dm-cell.is-neutral  { background: #4c6cb0; color: #ffffff; }
+.dm-cell.is-headwind { background: #b86332; color: #ffffff; }
+.dm-cell.is-severe   { background: #b34756; color: #ffffff; }
 
-.dm-cell.is-neutral {
-  background: #2563eb;
-  color: #ffffff;
-}
-
-.dm-cell.is-headwind {
-  background: #c26408;
-  color: #ffffff;
-}
-
-.dm-cell.is-severe {
-  background: #d92d3b;
-  color: #ffffff;
-}
-
-/* Distinct High-Visibility Traded Marker: Bold Dark Frame + Corner Fold (White=Win, Dark=Loss) */
+/* Traded Rounds: Unmistakable Pill Shape + Vivid Jewel Color + Soft Elevation + Halo Status Dot */
 .dm-cell.is-traded {
-  box-shadow: inset 0 0 0 2.2px #0f172a;
+  border-radius: 999px;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
 }
+
+.dm-cell.is-traded.is-tailwind { background: #04875e; }
+.dm-cell.is-traded.is-neutral  { background: #2563eb; }
+.dm-cell.is-traded.is-headwind { background: #d95816; }
+.dm-cell.is-traded.is-severe   { background: #dc2626; }
 
 .dm-cell.is-traded::after {
   content: "";
   position: absolute;
-  top: 0;
-  right: 0;
-  width: 0;
-  height: 0;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
   pointer-events: none;
 }
 
-.dm-cell.is-traded.is-tr-win::after {
-  border-top: 9px solid #ffffff;
-  border-left: 9px solid transparent;
-}
-
-.dm-cell.is-traded.is-tr-loss::after {
-  border-top: 9px solid #0f172a;
-  border-left: 9px solid transparent;
-}
-
-.dm-cell.is-traded.is-tr-flat::after {
-  border-top: 9px solid rgba(255, 255, 255, 0.72);
-  border-left: 9px solid transparent;
-}
+.dm-cell.is-traded.is-tr-win::after  { background: #10b981; }
+.dm-cell.is-traded.is-tr-loss::after { background: #ef4444; }
+.dm-cell.is-traded.is-tr-flat::after { background: #94a3b8; }
 
 .dm-cell:hover {
   filter: brightness(1.08);
@@ -8015,16 +8012,12 @@ html[data-theme="dark"] .prob-teal {
 
 .dm-cell.is-empty:hover {
   filter: none;
-  border-color: var(--border-strong);
+  background: rgba(148, 163, 184, 0.22);
 }
 
 .dm-cell.is-selected {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #0f172a;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
   z-index: 2;
-}
-
-.dm-cell.is-traded.is-selected {
-  box-shadow: inset 0 0 0 2.2px #0f172a, 0 0 0 2px var(--surface), 0 0 0 4px #2563eb;
 }
 
 .diff-matrix-grid.has-level-filter .dm-cell {
@@ -8042,42 +8035,32 @@ html[data-theme="dark"] .prob-teal {
 
 [data-theme="dark"] .dm-cell.is-empty {
   background: rgba(148, 163, 184, 0.08);
-  border-color: rgba(148, 163, 184, 0.16);
 }
 
 [data-theme="dark"] .dm-cell.is-traded {
-  box-shadow: inset 0 0 0 2.2px #f8fafc;
-}
-
-[data-theme="dark"] .dm-cell.is-traded.is-tr-loss::after {
-  border-top-color: #fde047;
-}
-
-[data-theme="dark"] .dm-cell.is-selected {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #f8fafc;
-}
-
-[data-theme="dark"] .dm-cell.is-traded.is-selected {
-  box-shadow: inset 0 0 0 2.2px #f8fafc, 0 0 0 2px var(--surface), 0 0 0 4px #60a5fa;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
 }
 
 @media (max-width: 1220px) {
-  .dma-hour-axis,
-  .dm-hour-block {
-    grid-template-columns: 42px minmax(0, 1fr);
-    gap: 5px;
-  }
-  .dma-hour-axis-2,
-  .dm-hour-block.is-odd {
-    padding-left: 10px;
-  }
   .diff-matrix-axis,
   .diff-matrix-grid {
-    gap: 5px 10px;
+    gap: 0 12px;
+  }
+  .dma-hour-axis,
+  .dm-hour-block {
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 6px;
+  }
+  .dma-hour-axis-2,
+  .dm-half-pm {
+    padding-left: 12px;
   }
   .dma-mins,
   .dm-hr-cells {
-    gap: 3px;
+    gap: 5px;
+  }
+  .dm-qtr {
+    gap: 2px;
   }
   .dm-cell {
     height: 27px;
@@ -8086,16 +8069,16 @@ html[data-theme="dark"] .prob-teal {
 }
 
 @media (max-width: 960px) {
-  /* Below 960px switch to 1-hour-per-row so every single cell stays large and legible */
+  /* Below 960px stack 00-11h & 12-23h vertically so every cell stays generous */
   .diff-matrix-axis,
   .diff-matrix-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
+    gap: 6px;
   }
   .dma-hour-axis-2 {
     display: none;
   }
-  .dm-hour-block.is-odd {
+  .dm-half-pm {
     padding-left: 0;
     border-left: none;
   }
@@ -8191,26 +8174,39 @@ html[data-theme="dark"] .prob-teal {
   }
   .dma-hour-axis,
   .dm-hour-block {
-    grid-template-columns: 40px minmax(0, 1fr);
-    gap: 4px;
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 5px;
   }
-  .dma-mins {
-    gap: 2px;
+  .dma-corner {
     font-size: 10px;
   }
-  .dma-mins .is-minor {
-    visibility: hidden;
+  .dma-mins {
+    gap: 5px;
+    font-size: 10.5px;
   }
   .dm-hr-lbl {
     font-size: 11px;
   }
+  .dm-half-col {
+    gap: 5px;
+  }
   .dm-hr-cells {
+    gap: 5px;
+  }
+  .dm-qtr {
     gap: 2px;
   }
   .dm-cell {
     height: 29px;
     font-size: 10px;
     border-radius: 4px;
+  }
+  .dm-cell.is-traded::after {
+    width: 7px;
+    height: 7px;
+    top: -1.5px;
+    right: -1.5px;
+    border-width: 1.5px;
   }
 }
 

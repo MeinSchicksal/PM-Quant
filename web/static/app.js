@@ -2018,7 +2018,7 @@ function renderMarketDifficulty24h(hist) {
     }).join("");
     const tradedCnt = Number(overall?.traded || 0);
     const tradedItem = `
-      <button type="button" class="ddl-item ddl-traded-chip" data-filter-level="traded" title="点击高亮所有有下注的轮次（黑框标出：白角盈 / 黑角亏）">
+      <button type="button" class="ddl-item ddl-traded-chip" data-filter-level="traded" title="胶囊形代表有下注（右上角绿点盈 / 红点亏），点击可一键高亮">
         <i class="dl-traded-swatch" aria-hidden="true"></i>
         <span class="ddl-name">有下注</span>
         <strong class="ddl-dur">${tradedCnt} 场</strong>
@@ -2028,8 +2028,8 @@ function renderMarketDifficulty24h(hist) {
     setHtmlIfChanged(durLegEl, `<div class="ddl-items">${legItems}${tradedItem}</div>${metaRight}`);
   }
 
-  // 2. Full-day 288 five-minute cells grouped into 24 one-hour blocks
-  //    (Desktop: 2 hour-blocks per row => 12 rows x 24 cols; Mobile: 1 hour-block per row => 24 rows x 12 cols)
+  // 2. Full-day 288 five-minute cells in two chronological halves (00-11h left, 12-23h right)
+  //    Each hour groups 12 slots into 4 quarter-hour triads (00-15 | 15-30 | 30-45 | 45-60)
   const fullCells = cells.length === 288
     ? cells
     : Array.from({ length: 288 }, (_, idx) => {
@@ -2040,36 +2040,56 @@ function renderMarketDifficulty24h(hist) {
         return { idx, label: `${hS}:${mS}~${tE}`, score: null, level: "empty", is_current: false };
       });
 
-  let matrixHtml = "";
-  for (let h = 0; h < 24; h++) {
-    const hLbl = `${String(h).padStart(2, "0")}:00`;
-    const isOdd = (h % 2 === 1);
-    let hasCurrentInHour = false;
-    let cellsHtml = "";
-    for (let j = 0; j < 12; j++) {
-      const idx = h * 12 + j;
-      const c = fullCells[idx];
-      if (c?.is_current) hasCurrentInHour = true;
-      const hasScore = c && c.score !== null && c.score !== undefined;
-      const lvl = hasScore ? (c.level || "neutral") : "empty";
-      const txt = hasScore ? Number(c.score).toFixed(1) : "";
-      const curCls = c?.is_current ? " is-current" : "";
-      const isTraded = Boolean(c?.traded);
-      const trOutcome = isTraded ? (Number(c.pnl || 0) > 1e-4 ? " is-traded is-tr-win" : (Number(c.pnl || 0) < -1e-4 ? " is-traded is-tr-loss" : " is-traded is-tr-flat")) : "";
-      const trTip = isTraded ? ` · 已下注 ${fmtMoney(c.pnl, true)}` : "";
-      const tip = hasScore
-        ? `${c.label} · ${Number(c.score).toFixed(1)}分 ${c.level_text || ""}${c.pattern ? ` (${c.pattern})` : ""}${trTip}`
-        : `${c?.label || ""} · ${c?.is_current ? "进行中" : "无数据"}`;
-      cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}${trOutcome}" data-cell-idx="${idx}" data-cell-level="${lvl}" data-cell-traded="${isTraded ? "1" : "0"}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
+  const renderHourRange = (hStart, hEnd) => {
+    let out = "";
+    for (let h = hStart; h < hEnd; h++) {
+      const hLbl = `${String(h).padStart(2, "0")}:00`;
+      let hasCurrentInHour = false;
+      let hasScoredInHour = false;
+      let qtrsHtml = "";
+      for (let q = 0; q < 4; q++) {
+        let cellsHtml = "";
+        for (let k = 0; k < 3; k++) {
+          const j = q * 3 + k;
+          const idx = h * 12 + j;
+          const c = fullCells[idx];
+          if (c?.is_current) hasCurrentInHour = true;
+          const hasScore = c && c.score !== null && c.score !== undefined;
+          if (hasScore) hasScoredInHour = true;
+          const lvl = hasScore ? (c.level || "neutral") : "empty";
+          const txt = hasScore ? Number(c.score).toFixed(1) : "";
+          const curCls = c?.is_current ? " is-current" : "";
+          const isTraded = Boolean(c?.traded);
+          const trOutcome = isTraded
+            ? (Number(c.pnl || 0) > 1e-4 ? " is-traded is-tr-win" : (Number(c.pnl || 0) < -1e-4 ? " is-traded is-tr-loss" : " is-traded is-tr-flat"))
+            : "";
+          const trTip = isTraded ? ` · 已下注 ${fmtMoney(c.pnl, true)}` : "";
+          const tip = hasScore
+            ? `${c.label} · ${Number(c.score).toFixed(1)}分 ${c.level_text || ""}${c.pattern ? ` (${c.pattern})` : ""}${trTip}`
+            : `${c?.label || ""} · ${c?.is_current ? "进行中" : "无数据"}`;
+          cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}${trOutcome}" data-cell-idx="${idx}" data-cell-level="${lvl}" data-cell-traded="${isTraded ? "1" : "0"}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
+        }
+        qtrsHtml += `<div class="dm-qtr">${cellsHtml}</div>`;
+      }
+      const blkCls = [
+        "dm-hour-block",
+        hasScoredInHour ? "has-data" : "is-all-empty",
+        hasCurrentInHour ? "is-current-hour" : "",
+      ].filter(Boolean).join(" ");
+      out += `
+        <div class="${blkCls}" role="row">
+          <span class="dm-hr-lbl">${hLbl}</span>
+          <div class="dm-hr-cells">${qtrsHtml}</div>
+        </div>
+      `;
     }
-    const blkCls = ["dm-hour-block", isOdd ? "is-odd" : "", hasCurrentInHour ? "is-current-hour" : ""].filter(Boolean).join(" ");
-    matrixHtml += `
-      <div class="${blkCls}" role="row">
-        <span class="dm-hr-lbl">${hLbl}</span>
-        <div class="dm-hr-cells">${cellsHtml}</div>
-      </div>
-    `;
-  }
+    return out;
+  };
+
+  const matrixHtml = `
+    <div class="dm-half-col dm-half-am">${renderHourRange(0, 12)}</div>
+    <div class="dm-half-col dm-half-pm">${renderHourRange(12, 24)}</div>
+  `;
   setHtmlIfChanged(grid, matrixHtml);
   _syncDiffMatrixState(panel, dayPack);
 

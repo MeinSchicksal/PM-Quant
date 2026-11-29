@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.11">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.12">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -570,19 +570,19 @@
           </div>
         </div>
 
-        <!-- 288 Five-Minute Cells Matrix (Desktop: 12 Rows x 2 Hours; Mobile: 24 Rows x 1 Hour) -->
+        <!-- 288 Five-Minute Cells Matrix (Desktop: 00-11h | 12-23h Chronological Split; Mobile: 24h Stack) -->
         <div class="diff-matrix-wrap">
           <div class="diff-matrix-axis" id="difficulty-matrix-axis" aria-hidden="true">
             <div class="dma-hour-axis">
-              <span class="dma-corner">整点</span>
+              <span class="dma-corner">上午 00–11</span>
               <div class="dma-mins">
-                <span>00</span><span class="is-minor">05</span><span>10</span><span class="is-minor">15</span><span>20</span><span class="is-minor">25</span><span>30</span><span class="is-minor">35</span><span>40</span><span class="is-minor">45</span><span>50</span><span class="is-minor">55</span>
+                <span>:00</span><span>:15</span><span>:30</span><span>:45</span>
               </div>
             </div>
             <div class="dma-hour-axis dma-hour-axis-2">
-              <span class="dma-corner">整点</span>
+              <span class="dma-corner">下午 12–23</span>
               <div class="dma-mins">
-                <span>00</span><span class="is-minor">05</span><span>10</span><span class="is-minor">15</span><span>20</span><span class="is-minor">25</span><span>30</span><span class="is-minor">35</span><span>40</span><span class="is-minor">45</span><span>50</span><span class="is-minor">55</span>
+                <span>:00</span><span>:15</span><span>:30</span><span>:45</span>
               </div>
             </div>
           </div>
@@ -1287,6 +1287,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.11"></script>
+  <script src="/static/app.js?v=3.6.12"></script>
 </body>
 </html>
