@@ -1174,6 +1174,150 @@ def _build_curve_view(curve_raw: list, curve_range: str, now_ts: float) -> tuple
     return rng, compact, round(rng_peak, 4), round(rng_dd, 4), round(base_pnl, 4)
 
 
+def _score_difficulty_rows(rows: list):
+    """Compute objective 1.0-10.0 market difficulty score purely from market physics (zero PnL feedback)."""
+    if not rows:
+        return None
+    moves = []
+    briers = []
+    storm_cnt = 0
+    traded_cnt = 0
+    wins_cnt = 0
+    losses_cnt = 0
+    pnl_sum = 0.0
+    for r in rows:
+        o_px = _num(r.get("open_px"))
+        c_px = _num(r.get("close_px"))
+        if o_px > 0 and c_px > 0:
+            mv = abs(c_px - o_px) / o_px * 10000.0
+            moves.append(min(300.0, mv))
+            if mv >= 25.0:
+                storm_cnt += 1
+        bk = r.get("brier_market")
+        if bk is not None:
+            try:
+                bf = float(bk)
+                if math.isfinite(bf):
+                    briers.append(bf)
+            except (TypeError, ValueError):
+                pass
+        fills_c = int(_num(r.get("fills_count")))
+        p = _num(r.get("net_pnl"))
+        if bool(r.get("traded") or fills_c > 0 or abs(p) > 1e-9):
+            traded_cnt += 1
+            pnl_sum += p
+            if p > 1e-4:
+                wins_cnt += 1
+            elif p < -1e-4:
+                losses_cnt += 1
+
+    n = len(rows)
+    rms = math.sqrt(sum(x * x for x in moves) / len(moves)) if moves else 12.0
+    coinflip_ratio = (sum(1 for x in moves if x < 2.5) / len(moves)) if moves else 0.25
+    smooth_ratio = (sum(1 for x in moves if 5.0 <= x <= 18.0) / len(moves)) if moves else 0.30
+    storm_ratio = storm_cnt / max(1, n)
+    # Bayesian shrinkage with prior normal windows prevents 1-window buckets from swinging wildly
+    prior_n = 3.0
+    avg_bm = (sum(briers) + prior_n * 0.135) / (len(briers) + prior_n) if briers else 0.14
+    eff_rms = (rms * len(moves) + 2.0 * 11.5) / (len(moves) + 2.0) if moves else 12.0
+    eff_coin = (coinflip_ratio * len(moves) + 2.0 * 0.22) / (len(moves) + 2.0) if moves else 0.22
+
+    low_vol_pen = max(0.0, min(2.2, (13.0 - eff_rms) / 6.0 * 2.2))
+    coin_pen = max(0.0, min(1.8, (eff_coin - 0.18) * 4.5))
+    rev_pen = max(-1.2, min(2.5, (avg_bm - 0.135) * 18.0))
+    storm_pen = max(0.0, min(2.0, storm_ratio * 8.0))
+    trend_credit = min(1.4, max(0.0, (smooth_ratio - 0.25) * 3.0))
+
+    raw = 4.5 + low_vol_pen + coin_pen + rev_pen + storm_pen - trend_credit
+    score = round(max(1.0, min(10.0, raw)), 1)
+    if score < 3.5:
+        lvl, lvl_txt = "tailwind", "大顺风"
+    elif score < 5.5:
+        lvl, lvl_txt = "neutral", "中性偏顺"
+    elif score < 7.5:
+        lvl, lvl_txt = "headwind", "偏逆风"
+    else:
+        lvl, lvl_txt = "severe", "强逆风"
+
+    return {
+        "windows": n,
+        "score": score,
+        "level": lvl,
+        "level_text": lvl_txt,
+        "vol_bps": round(rms, 1),
+        "coinflip_pct": round(coinflip_ratio * 100.0, 0),
+        "brier_market": round(sum(briers) / len(briers), 3) if briers else None,
+        "traded": traded_cnt,
+        "wins": wins_cnt,
+        "losses": losses_cnt,
+        "pnl": round(pnl_sum, 4),
+    }
+
+
+def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dict:
+    """Slice the last 24 hours into 12 two-hour buckets and compute objective market difficulty."""
+    now_dt = datetime.datetime.fromtimestamp(anchor_ts, tz)
+    cur_h2 = (now_dt.hour // 2) * 2
+    cur_slot_start = now_dt.replace(hour=cur_h2, minute=0, second=0, microsecond=0)
+    slot_starts = [cur_slot_start - datetime.timedelta(hours=2 * (11 - i)) for i in range(12)]
+    earliest_ts = slot_starts[0].timestamp()
+    latest_ts = (cur_slot_start + datetime.timedelta(hours=2)).timestamp()
+
+    buckets_map = {int(dt.timestamp()): [] for dt in slot_starts}
+    all_24h_rows = []
+    for r in (recent_rows or []):
+        st_ts = _num(r.get("start"))
+        if st_ts <= 0:
+            slug_s = str(r.get("slug") or "")
+            if slug_s.rsplit("-", 1)[-1].isdigit():
+                st_ts = float(slug_s.rsplit("-", 1)[-1])
+        if st_ts < earliest_ts or st_ts >= latest_ts:
+            continue
+        all_24h_rows.append(r)
+        dt = datetime.datetime.fromtimestamp(st_ts, tz)
+        b_dt = dt.replace(hour=(dt.hour // 2) * 2, minute=0, second=0, microsecond=0)
+        bk_key = int(b_dt.timestamp())
+        if bk_key in buckets_map:
+            buckets_map[bk_key].append(r)
+
+    slots = []
+    cur_key = int(cur_slot_start.timestamp())
+    for dt in slot_starts:
+        bk_key = int(dt.timestamp())
+        dt_end = dt + datetime.timedelta(hours=2)
+        h_s = f"{dt.hour:02d}"
+        h_e = f"{dt_end.hour:02d}"
+        label = f"{h_s}-{h_e}"
+        full_range = f"{dt.strftime('%m/%d')} {h_s}:00 ~ {h_e}:00"
+        rows = buckets_map.get(bk_key, [])
+        scored = _score_difficulty_rows(rows)
+        slots.append({
+            "start_ts": bk_key,
+            "label": label,
+            "full_range": full_range,
+            "is_current": bk_key == cur_key,
+            "windows": scored["windows"] if scored else 0,
+            "score": scored["score"] if scored else None,
+            "level": scored["level"] if scored else "empty",
+            "level_text": scored["level_text"] if scored else "暂无数据",
+            "vol_bps": scored["vol_bps"] if scored else None,
+            "coinflip_pct": scored["coinflip_pct"] if scored else None,
+            "brier_market": scored["brier_market"] if scored else None,
+            "traded": scored["traded"] if scored else 0,
+            "wins": scored["wins"] if scored else 0,
+            "losses": scored["losses"] if scored else 0,
+            "pnl": scored["pnl"] if scored else 0.0,
+        })
+
+    overall = _score_difficulty_rows(all_24h_rows)
+    return {
+        "anchor_ts": round(anchor_ts, 1),
+        "slot_hours": 2,
+        "overall": overall,
+        "slots": slots,
+    }
+
+
 def _match_record_filter(rec: dict, ledger_dir: Path, flt: str, today_only: bool, today_cal: str, tz) -> bool:
     if today_only and today_cal:
         ts = _num(rec.get("end", rec.get("start")))
@@ -2004,9 +2148,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")
             feats = _strategy_features()
             feats_sig = tuple(sorted(feats.items()))
-            # Bucket time to 60s for sliding 24h/7d/30d curve windows so cache stays hot
+            # Bucket time to 60s for sliding 24h/7d/30d curve windows, and 300s for 24h difficulty slots
             now_ref_ts = time.time()
-            range_time_bucket = int(now_ref_ts // 60) if curve_range != "all" else 0
+            range_time_bucket = int(now_ref_ts // 60) if curve_range != "all" else int(now_ref_ts // 300)
             hist_cache_key = (
                 target_batch, include_details, record_limit, curve_range, range_time_bucket,
                 sum_sig, active_sig, available_batches, today_cal, feats_sig,
@@ -2047,6 +2191,13 @@ class QuantHandler(BaseHTTPRequestHandler):
             eff_range, curve_compact, curve_peak_pnl, curve_max_dd, curve_base_pnl = _build_curve_view(
                 agg["equity_curve_raw"], curve_range, now_ref_ts
             )
+            last_rec_end = float(agg.get("last_end_ts") or 0.0)
+            diff_anchor_ts = (
+                now_ref_ts
+                if (target_batch == config.BATCH_ID or last_rec_end <= 0 or (now_ref_ts - last_rec_end) <= 86400.0)
+                else last_rec_end
+            )
+            market_difficulty_24h = _build_market_difficulty_24h(agg["rev_recent"], diff_anchor_ts, _display_tz())
             today_key = today_cal
 
             if include_details:
@@ -2153,6 +2304,7 @@ class QuantHandler(BaseHTTPRequestHandler):
                 "daily_projected": daily_projected,
                 "pnl_trend": agg.get("pnl_trend", "pending"),
                 "trend_slope": agg.get("trend_slope", 0.0),
+                "market_difficulty_24h": market_difficulty_24h,
             }
             raw_bytes = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
             gz_bytes = gzip.compress(raw_bytes, compresslevel=5) if len(raw_bytes) > 1024 else None

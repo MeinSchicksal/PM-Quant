@@ -632,6 +632,60 @@ class TestInvestorDashboard(unittest.TestCase):
                 ws._HISTORY_CACHE.clear()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_market_difficulty_24h_objective_scoring_and_slots(self):
+        import datetime
+        from web.server import _build_market_difficulty_24h
+
+        tz8 = datetime.timezone(datetime.timedelta(hours=8))
+        anchor_dt = datetime.datetime(2026, 11, 29, 18, 30, 0, tzinfo=tz8)
+        anchor_ts = anchor_dt.timestamp()
+
+        # Construct two contrasting 2-hour buckets:
+        # - 14:00-16:00: severe deadwater + frequent surprise reversals (low move, high brier_market)
+        # - 16:00-18:00: clean smooth trends (10-12 bps moves, low brier_market)
+        rows = []
+        t_hard_base = datetime.datetime(2026, 11, 29, 14, 0, 0, tzinfo=tz8).timestamp()
+        for i in range(16):
+            st = t_hard_base + i * 300
+            rows.append({
+                "slug": f"btc-updown-5m-{int(st)}",
+                "start": st,
+                "end": st + 300,
+                "open_px": 60000.0,
+                "close_px": 60008.0,  # 1.3 bps razor-thin coinflip
+                "brier_market": 0.24,  # frequent reversal shocks
+                "traded": i < 4,
+                "net_pnl": 2.0 if i < 4 else 0.0,  # even if strategy won, objective score must stay high!
+            })
+        t_easy_base = datetime.datetime(2026, 11, 29, 16, 0, 0, tzinfo=tz8).timestamp()
+        for i in range(16):
+            st = t_easy_base + i * 300
+            rows.append({
+                "slug": f"btc-updown-5m-{int(st)}",
+                "start": st,
+                "end": st + 300,
+                "open_px": 60000.0,
+                "close_px": 60072.0,  # 12.0 bps smooth clean trend
+                "brier_market": 0.08,  # low surprise
+                "traded": i < 4,
+                "net_pnl": -2.0 if i < 4 else 0.0,  # even if strategy lost, objective score must stay low!
+            })
+
+        out = _build_market_difficulty_24h(rows, anchor_ts, tz8)
+        self.assertEqual(len(out["slots"]), 12)
+        self.assertTrue(out["slots"][-1]["is_current"])
+        self.assertEqual(out["slots"][-1]["label"], "18-20")
+
+        by_lbl = {s["label"]: s for s in out["slots"]}
+        hard_slot = by_lbl["14-16"]
+        easy_slot = by_lbl["16-18"]
+        self.assertIsNotNone(hard_slot["score"])
+        self.assertIsNotNone(easy_slot["score"])
+        self.assertGreaterEqual(hard_slot["score"], 7.5, f"Deadwater+reversal slot must score severe, got {hard_slot}")
+        self.assertLessEqual(easy_slot["score"], 4.5, f"Smooth trend slot must score favorable, got {easy_slot}")
+        self.assertGreater(hard_slot["score"] - easy_slot["score"], 3.0)
+        self.assertEqual(out["overall"]["windows"], 32)
+
 
 if __name__ == "__main__":
     unittest.main()

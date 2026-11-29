@@ -531,6 +531,7 @@ function patchOverviewMoneyTexts(hist, live) {
     );
   }
   drawEquityCurve(hist);
+  renderMarketDifficulty24h(hist);
   _renderedCurrency.overview = displayCurrency;
 }
 
@@ -1698,8 +1699,147 @@ function updateOverview(live, hist) {
     }
   }
 
-  // Render Cumulative Equity Curve
+  // Render Cumulative Equity Curve & 24h Objective Market Difficulty
   drawEquityCurve(hist);
+  renderMarketDifficulty24h(hist);
+}
+
+let _diffSelectedSlotTs = null;
+let _diffLastData = null;
+
+function _formatDifficultyDetail(slot, overall) {
+  if (slot && slot.windows > 0 && slot.score !== null) {
+    const trTxt = slot.traded > 0
+      ? `策略 ${slot.traded} 场（${slot.wins}胜 ${slot.losses}负，<b class="${slot.pnl > 1e-4 ? "up" : slot.pnl < -1e-4 ? "down" : ""}">${fmtMoney(slot.pnl, true)}</b>）`
+      : "策略观望 0 场";
+    const bmTxt = slot.brier_market !== null && slot.brier_market !== undefined
+      ? ` · 反转意外度 ${Number(slot.brier_market).toFixed(3)}`
+      : "";
+    return `
+      <span class="ddb-time">${escapeHtml(slot.full_range)}${slot.is_current ? "（当前）" : ""}</span>
+      <span class="ddb-sep">·</span>
+      <span class="ddb-score is-${slot.level}">${Number(slot.score).toFixed(1)} 分 ${escapeHtml(slot.level_text)}</span>
+      <span class="ddb-sep">·</span>
+      <span>5m波动 ${Number(slot.vol_bps).toFixed(1)} bps · 贴线 ${Math.round(Number(slot.coinflip_pct || 0))}%${bmTxt} · ${slot.windows} 窗</span>
+      <span class="ddb-sep">·</span>
+      <span>${trTxt}</span>
+    `;
+  }
+  if (slot && slot.windows === 0) {
+    return `<span class="ddb-time">${escapeHtml(slot.full_range)}</span><span class="ddb-sep">·</span><span>该时段暂无已结算窗口数据</span>`;
+  }
+  if (overall && overall.windows > 0 && overall.score !== null) {
+    const trTxt = overall.traded > 0
+      ? `近 24h 策略 ${overall.traded} 场（${overall.wins}胜 ${overall.losses}负，<b class="${overall.pnl > 1e-4 ? "up" : overall.pnl < -1e-4 ? "down" : ""}">${fmtMoney(overall.pnl, true)}</b>）`
+      : "近 24h 暂无成交";
+    return `
+      <span>近 24h 共 <b>${overall.windows}</b> 窗 · 真实波动 <b>${Number(overall.vol_bps).toFixed(1)} bps</b> · 贴线硬币局 <b>${Math.round(Number(overall.coinflip_pct || 0))}%</b></span>
+      <span class="ddb-sep">·</span>
+      <span>${trTxt}</span>
+      <span class="ddb-hint">（悬停或点击时段柱查看该 2 小时详情）</span>
+    `;
+  }
+  return "等待 5 分钟窗口结算后生成近 24 小时难度画像";
+}
+
+function renderMarketDifficulty24h(hist) {
+  const panel = $("market-difficulty-panel");
+  const grid = $("difficulty-slots-grid");
+  const scoreEl = $("diff-overall-score");
+  const levelEl = $("diff-overall-level");
+  const detailEl = $("difficulty-detail-bar");
+  if (!panel || !grid) return;
+
+  const data = hist?.market_difficulty_24h || null;
+  _diffLastData = data;
+  const slots = Array.isArray(data?.slots) ? data.slots : [];
+  const overall = data?.overall || null;
+
+  if (scoreEl) {
+    if (overall && overall.score !== null && overall.score !== undefined) {
+      scoreEl.textContent = Number(overall.score).toFixed(1);
+      scoreEl.className = `diff-overall-score is-${overall.level || "neutral"}`;
+    } else {
+      scoreEl.textContent = "--";
+      scoreEl.className = "diff-overall-score";
+    }
+  }
+  if (levelEl) {
+    if (overall && overall.level_text) {
+      levelEl.textContent = overall.level_text;
+      levelEl.className = `diff-level-chip is-${overall.level || "neutral"}`;
+    } else {
+      levelEl.textContent = "等待数据";
+      levelEl.className = "diff-level-chip is-empty";
+    }
+  }
+
+  const html = slots.map((s) => {
+    const hasData = s.windows > 0 && s.score !== null && s.score !== undefined;
+    const sc = hasData ? Number(s.score) : 0;
+    const hPct = hasData ? Math.max(14, Math.min(100, (sc / 10.0) * 100)) : 8;
+    const isSel = _diffSelectedSlotTs !== null && Number(s.start_ts) === Number(_diffSelectedSlotTs);
+    const cls = [
+      "diff-slot",
+      `is-${s.level || "empty"}`,
+      s.is_current ? "is-current" : "",
+      isSel ? "is-selected" : "",
+    ].filter(Boolean).join(" ");
+    const tip = hasData
+      ? `${s.full_range} · ${sc.toFixed(1)}分 (${s.level_text}) · 波动 ${s.vol_bps}bps · ${s.windows}窗`
+      : `${s.full_range} · 暂无数据`;
+    return `
+      <button type="button" class="${cls}" data-slot-ts="${s.start_ts}" title="${escapeHtml(tip)}" role="listitem">
+        <span class="ds-score">${hasData ? sc.toFixed(1) : "--"}</span>
+        <span class="ds-bar-track" aria-hidden="true">
+          <span class="ds-bar-fill is-${s.level || "empty"}" style="height:${hPct.toFixed(1)}%"></span>
+        </span>
+        <span class="ds-label">${escapeHtml(s.label)}</span>
+      </button>
+    `;
+  }).join("");
+  setHtmlIfChanged(grid, html);
+
+  if (detailEl) {
+    const selSlot = _diffSelectedSlotTs !== null
+      ? slots.find((s) => Number(s.start_ts) === Number(_diffSelectedSlotTs))
+      : null;
+    setHtmlIfChanged(detailEl, _formatDifficultyDetail(selSlot, overall));
+  }
+
+  if (!grid.dataset.bound) {
+    grid.dataset.bound = "1";
+    grid.addEventListener("mouseover", (e) => {
+      const btn = e.target.closest(".diff-slot");
+      if (!btn || !_diffLastData) return;
+      const ts = Number(btn.dataset.slotTs);
+      const slot = (_diffLastData.slots || []).find((s) => Number(s.start_ts) === ts);
+      const dEl = $("difficulty-detail-bar");
+      if (dEl && slot) setHtmlIfChanged(dEl, _formatDifficultyDetail(slot, _diffLastData.overall));
+    });
+    grid.addEventListener("mouseleave", () => {
+      if (!_diffLastData) return;
+      const dEl = $("difficulty-detail-bar");
+      const selSlot = _diffSelectedSlotTs !== null
+        ? (_diffLastData.slots || []).find((s) => Number(s.start_ts) === Number(_diffSelectedSlotTs))
+        : null;
+      if (dEl) setHtmlIfChanged(dEl, _formatDifficultyDetail(selSlot, _diffLastData.overall));
+    });
+    grid.addEventListener("click", (e) => {
+      const btn = e.target.closest(".diff-slot");
+      if (!btn || !_diffLastData) return;
+      const ts = Number(btn.dataset.slotTs);
+      _diffSelectedSlotTs = (_diffSelectedSlotTs === ts) ? null : ts;
+      grid.querySelectorAll(".diff-slot").forEach((el) => {
+        el.classList.toggle("is-selected", Number(el.dataset.slotTs) === _diffSelectedSlotTs);
+      });
+      const selSlot = _diffSelectedSlotTs !== null
+        ? (_diffLastData.slots || []).find((s) => Number(s.start_ts) === Number(_diffSelectedSlotTs))
+        : null;
+      const dEl = $("difficulty-detail-bar");
+      if (dEl) setHtmlIfChanged(dEl, _formatDifficultyDetail(selSlot, _diffLastData.overall));
+    });
+  }
 }
 
 // ============================================================================
