@@ -1905,14 +1905,17 @@ function _syncDiffMatrixState(panel, dayPack) {
     grid.querySelectorAll(".dm-cell").forEach((el) => {
       const idx = Number(el.dataset.cellIdx);
       const lvl = el.dataset.cellLevel || "empty";
+      const isTraded = el.dataset.cellTraded === "1";
       el.classList.toggle("is-selected", _diffSelectedIdx !== null && idx === _diffSelectedIdx);
-      el.classList.toggle("is-match", _diffFilterLevel !== null && lvl === _diffFilterLevel);
+      const matched = _diffFilterLevel === "traded" ? isTraded : (_diffFilterLevel !== null && lvl === _diffFilterLevel);
+      el.classList.toggle("is-match", matched);
     });
   }
   if (barEl) {
-    barEl.classList.toggle("has-level-filter", _diffFilterLevel !== null);
+    const isColorFilter = _diffFilterLevel !== null && _diffFilterLevel !== "traded";
+    barEl.classList.toggle("has-level-filter", isColorFilter);
     barEl.querySelectorAll("[data-filter-level]").forEach((el) => {
-      el.classList.toggle("is-match", _diffFilterLevel !== null && el.dataset.filterLevel === _diffFilterLevel);
+      el.classList.toggle("is-match", isColorFilter && el.dataset.filterLevel === _diffFilterLevel);
     });
   }
   if (legEl) {
@@ -2013,8 +2016,16 @@ function renderMarketDifficulty24h(hist) {
         </button>
       `;
     }).join("");
+    const tradedCnt = Number(overall?.traded || 0);
+    const tradedItem = `
+      <button type="button" class="ddl-item ddl-traded-chip" data-filter-level="traded" title="点击高亮所有有下注的轮次（黑框标出：白角盈 / 黑角亏）">
+        <i class="dl-traded-swatch" aria-hidden="true"></i>
+        <span class="ddl-name">有下注</span>
+        <strong class="ddl-dur">${tradedCnt} 场</strong>
+      </button>
+    `;
     const metaRight = `<span class="ddl-total">已结算 ${settled} / 288 轮</span>`;
-    setHtmlIfChanged(durLegEl, `<div class="ddl-items">${legItems}</div>${metaRight}`);
+    setHtmlIfChanged(durLegEl, `<div class="ddl-items">${legItems}${tradedItem}</div>${metaRight}`);
   }
 
   // 2. Full-day 288 five-minute cells grouped into 24 one-hour blocks
@@ -2043,10 +2054,13 @@ function renderMarketDifficulty24h(hist) {
       const lvl = hasScore ? (c.level || "neutral") : "empty";
       const txt = hasScore ? Number(c.score).toFixed(1) : "";
       const curCls = c?.is_current ? " is-current" : "";
+      const isTraded = Boolean(c?.traded);
+      const trOutcome = isTraded ? (Number(c.pnl || 0) > 1e-4 ? " is-traded is-tr-win" : (Number(c.pnl || 0) < -1e-4 ? " is-traded is-tr-loss" : " is-traded is-tr-flat")) : "";
+      const trTip = isTraded ? ` · 已下注 ${fmtMoney(c.pnl, true)}` : "";
       const tip = hasScore
-        ? `${c.label} · ${Number(c.score).toFixed(1)}分 ${c.level_text || ""}${c.pattern ? ` (${c.pattern})` : ""}`
+        ? `${c.label} · ${Number(c.score).toFixed(1)}分 ${c.level_text || ""}${c.pattern ? ` (${c.pattern})` : ""}${trTip}`
         : `${c?.label || ""} · ${c?.is_current ? "进行中" : "无数据"}`;
-      cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}" data-cell-idx="${idx}" data-cell-level="${lvl}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
+      cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}${trOutcome}" data-cell-idx="${idx}" data-cell-level="${lvl}" data-cell-traded="${isTraded ? "1" : "0"}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
     }
     const blkCls = ["dm-hour-block", isOdd ? "is-odd" : "", hasCurrentInHour ? "is-current-hour" : ""].filter(Boolean).join(" ");
     matrixHtml += `
