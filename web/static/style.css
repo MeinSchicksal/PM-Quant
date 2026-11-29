@@ -296,12 +296,6 @@ body {
   white-space: nowrap;
 }
 
-.conn-pill-caret {
-  display: none;
-  opacity: 0.72;
-  flex-shrink: 0;
-}
-
 .conn-sources {
   display: flex;
   flex-direction: column;
@@ -2918,9 +2912,6 @@ body {
     user-select: none;
     transition: filter 0.15s ease;
   }
-  .conn-pill-caret {
-    display: inline-block;
-  }
   .conn-body {
     display: none;
   }
@@ -5443,86 +5434,12 @@ html, body {
   gap: 11px;
 }
 
-.bsv-balance-head {
-  display: grid;
-  grid-template-columns: auto minmax(80px, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-}
-
-.bsv-side {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.bsv-tag {
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.bsv-tag.up { color: var(--up); }
-.bsv-tag.down { color: var(--down); }
-
-.bsv-prob {
-  font-family: var(--font-mono);
-  font-size: 17px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-
-.bsv-prob.up { color: var(--up); }
-.bsv-prob.down { color: var(--down); }
-
-.bsv-scale-track {
-  position: relative;
-  height: 5px;
-  width: 100%;
-  border-radius: 999px;
-  background: rgba(244, 63, 94, 0.22);
-  overflow: hidden;
-}
-
-.bsv-scale-fill.up {
-  height: 100%;
-  border-radius: 999px 0 0 999px;
-  background: var(--up);
-  transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.bsv-scale-mid {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-50%);
-  background: var(--surface);
-}
-
 .prob-teal {
   color: #0d9488;
 }
 
 html[data-theme="dark"] .prob-teal {
   color: #2dd4bf;
-}
-
-.bhv-ob-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-/* Keep scenario header strictly neutral so green/red PnL numbers never clash with green/red labels */
-.bhv-ob-dir,
-.bhv-ob-dir.up,
-.bhv-ob-dir.down {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--label);
 }
 
 .bhv-pnl-num {
@@ -5552,12 +5469,6 @@ html[data-theme="dark"] .prob-teal {
   }
   .panel.battle-card {
     padding: 13px 14px;
-  }
-  .bsv-balance-head {
-    gap: 10px;
-  }
-  .bsv-prob {
-    font-size: 15px;
   }
   .bhv-pnl-num {
     font-size: 19px;
@@ -5684,21 +5595,6 @@ html[data-theme="dark"] .prob-teal {
   gap: 14px;
 }
 
-.bsv-prob {
-  font-size: 18px;
-  letter-spacing: -0.02em;
-}
-
-.bhv-outcomes-grid {
-  gap: 12px;
-}
-
-.bhv-outcome-box {
-  padding: 13px 16px;
-  gap: 6px;
-  border-radius: 12px;
-}
-
 .bhv-pnl-num {
   font-size: 26px;
   letter-spacing: -0.03em;
@@ -5749,12 +5645,6 @@ html[data-theme="dark"] .prob-teal {
 [data-theme="dark"] .stage-step.is-active {
   background: rgba(148, 163, 184, 0.16);
   color: #f8fafc;
-}
-
-[data-theme="dark"] .bhv-outcome-box.side-up.is-leading,
-[data-theme="dark"] .bhv-outcome-box.side-down.is-leading {
-  background: rgba(59, 130, 246, 0.10);
-  border-color: rgba(59, 130, 246, 0.36);
 }
 
 /* 7. Mobile Precision Alignment & 12px Rhythm (<= 780px) */
@@ -5809,18 +5699,8 @@ html[data-theme="dark"] .prob-teal {
   .panel.battle-card {
     padding: 14px 15px;
   }
-  .bsv-prob {
-    font-size: 16px;
-  }
-  
-  .bhv-main-pos {
-    font-size: 18px;
-  }
   .bhv-pnl-num {
     font-size: 22px;
-  }
-  .bhv-outcome-box {
-    padding: 11px 12px;
   }
   #view-market .orders-workspace.console-panel {
     padding: 14px 15px;
@@ -5841,30 +5721,14 @@ html[data-theme="dark"] .prob-teal {
    ========================================================================== */
 
 /* Keep outcome headers single-line & crisp on all screens */
-.bhv-ob-dir,
 .ot-lead-tag {
   white-space: nowrap;
 }
 
 @media (max-width: 780px) {
-  .bhv-sub {
-    font-size: 11.5px;
-  }
-  .bhv-outcomes-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .bhv-outcome-box {
-    padding: 11px 12px;
-    gap: 5px;
-  }
-  .bhv-ob-dir {
-    font-size: 11.5px;
-  }
   .bhv-pnl-num {
     font-size: 21px;
   }
-  
 }
 
 /* ==========================================================================
@@ -7798,17 +7662,6 @@ html[data-theme="dark"] .prob-teal {
 
 .diff-inspect-line .dil-hint {
   color: var(--caption);
-}
-
-.diff-step-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.diff-step-controls[hidden] {
-  display: none;
 }
 
 .diff-step-btn {
