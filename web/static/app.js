@@ -1923,10 +1923,14 @@ function _syncDiffMatrixState(panel, dayPack) {
   if (stepCtrl) {
     stepCtrl.hidden = _diffSelectedIdx === null;
   }
-  if (inspectEl && dayPack) {
-    const targetIdx = _diffHoverIdx !== null ? _diffHoverIdx : _diffSelectedIdx;
-    const cell = (targetIdx !== null && Array.isArray(dayPack.cells)) ? dayPack.cells[targetIdx] : null;
-    setHtmlIfChanged(inspectEl, _formatDiffInspect(cell, dayPack));
+  if (inspectEl) {
+    if (dayPack) {
+      const targetIdx = _diffHoverIdx !== null ? _diffHoverIdx : _diffSelectedIdx;
+      const cell = (targetIdx !== null && Array.isArray(dayPack.cells)) ? dayPack.cells[targetIdx] : null;
+      setHtmlIfChanged(inspectEl, _formatDiffInspect(cell, dayPack));
+    } else if (_diffLastHist?.market_difficulty_24h) {
+      setHtmlIfChanged(inspectEl, `<b class="down">检测到 Web 后端进程仍为旧版本（未返回 288 格数据），请重启看板进程后刷新</b>`);
+    }
   }
 }
 
