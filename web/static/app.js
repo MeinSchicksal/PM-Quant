@@ -1783,6 +1783,7 @@ function _syncDiffMatrixState(panel, dayPack) {
   const barEl = $("difficulty-duration-bar");
   const legEl = $("difficulty-duration-legend");
   const inspectEl = $("difficulty-inspect-line");
+  const stepCtrl = $("difficulty-step-controls");
 
   if (grid) {
     grid.classList.toggle("has-level-filter", _diffFilterLevel !== null);
@@ -1803,6 +1804,9 @@ function _syncDiffMatrixState(panel, dayPack) {
     legEl.querySelectorAll("[data-filter-level]").forEach((el) => {
       el.classList.toggle("is-active", _diffFilterLevel !== null && el.dataset.filterLevel === _diffFilterLevel);
     });
+  }
+  if (stepCtrl) {
+    stepCtrl.hidden = _diffSelectedIdx === null;
   }
   if (inspectEl && dayPack) {
     const targetIdx = _diffHoverIdx !== null ? _diffHoverIdx : _diffSelectedIdx;
@@ -1910,10 +1914,12 @@ function renderMarketDifficulty24h(hist) {
   for (let h = 0; h < 24; h++) {
     const hLbl = `${String(h).padStart(2, "0")}:00`;
     const isOdd = (h % 2 === 1);
+    let hasCurrentInHour = false;
     let cellsHtml = "";
     for (let j = 0; j < 12; j++) {
       const idx = h * 12 + j;
       const c = fullCells[idx];
+      if (c?.is_current) hasCurrentInHour = true;
       const hasScore = c && c.score !== null && c.score !== undefined;
       const lvl = hasScore ? (c.level || "neutral") : "empty";
       const txt = hasScore ? Number(c.score).toFixed(1) : "";
@@ -1923,8 +1929,9 @@ function renderMarketDifficulty24h(hist) {
         : `${c?.label || ""} · ${c?.is_current ? "进行中" : "无数据"}`;
       cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}" data-cell-idx="${idx}" data-cell-level="${lvl}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
     }
+    const blkCls = ["dm-hour-block", isOdd ? "is-odd" : "", hasCurrentInHour ? "is-current-hour" : ""].filter(Boolean).join(" ");
     matrixHtml += `
-      <div class="dm-hour-block${isOdd ? " is-odd" : ""}" role="row">
+      <div class="${blkCls}" role="row">
         <span class="dm-hr-lbl">${hLbl}</span>
         <div class="dm-hr-cells">${cellsHtml}</div>
       </div>
@@ -1935,7 +1942,9 @@ function renderMarketDifficulty24h(hist) {
 
   if (!panel.dataset.diffBound) {
     panel.dataset.diffBound = "1";
+    const supportsHover = () => !window.matchMedia || window.matchMedia("(hover: hover) and (pointer: fine)").matches;
     panel.addEventListener("mouseover", (e) => {
+      if (!supportsHover()) return;
       const cellBtn = e.target.closest("[data-cell-idx]");
       if (!cellBtn) return;
       const idx = Number(cellBtn.dataset.cellIdx);
@@ -1951,6 +1960,16 @@ function renderMarketDifficulty24h(hist) {
       }
     });
     panel.addEventListener("click", (e) => {
+      const stepBtn = e.target.closest("[data-diff-step]");
+      if (stepBtn) {
+        const delta = Number(stepBtn.dataset.diffStep || 0);
+        if (_diffSelectedIdx !== null && delta !== 0) {
+          _diffSelectedIdx = Math.max(0, Math.min(287, _diffSelectedIdx + delta));
+          _diffHoverIdx = null;
+          _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
+        }
+        return;
+      }
       const dayBtn = e.target.closest("[data-diff-day]");
       if (dayBtn) {
         const nextDay = dayBtn.dataset.diffDay;
