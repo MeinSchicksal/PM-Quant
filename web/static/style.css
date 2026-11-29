@@ -7845,15 +7845,15 @@ html[data-theme="dark"] .prob-teal {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 18px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-soft);
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
 .dma-hour-axis {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
+  grid-template-columns: 46px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -7866,7 +7866,7 @@ html[data-theme="dark"] .prob-teal {
 
 .dma-corner {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--caption);
   white-space: nowrap;
 }
@@ -7875,11 +7875,11 @@ html[data-theme="dark"] .prob-teal {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
-  text-align: left;
-  padding-left: 2px;
-  font-size: 11px;
-  font-weight: 600;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 500;
   color: var(--caption);
+  opacity: 0.85;
 }
 
 .diff-matrix-grid {
@@ -7902,7 +7902,7 @@ html[data-theme="dark"] .prob-teal {
 
 .dm-hour-block {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
+  grid-template-columns: 46px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -8042,7 +8042,7 @@ html[data-theme="dark"] .prob-teal {
   }
   .dma-hour-axis,
   .dm-hour-block {
-    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
     gap: 6px;
   }
   .dma-hour-axis-2,
@@ -8177,7 +8177,7 @@ html[data-theme="dark"] .prob-teal {
   }
   .dma-mins {
     gap: 5px;
-    font-size: 10.5px;
+    font-size: 10px;
   }
   .dm-hr-lbl {
     font-size: 11px;

@@ -1898,7 +1898,6 @@ function _syncDiffMatrixState(panel, dayPack) {
   const barEl = $("difficulty-duration-bar");
   const legEl = $("difficulty-duration-legend");
   const inspectEl = $("difficulty-inspect-line");
-  const stepCtrl = $("difficulty-step-controls");
 
   if (grid) {
     grid.classList.toggle("has-level-filter", _diffFilterLevel !== null);
@@ -1922,9 +1921,6 @@ function _syncDiffMatrixState(panel, dayPack) {
     legEl.querySelectorAll("[data-filter-level]").forEach((el) => {
       el.classList.toggle("is-active", _diffFilterLevel !== null && el.dataset.filterLevel === _diffFilterLevel);
     });
-  }
-  if (stepCtrl) {
-    stepCtrl.hidden = _diffSelectedIdx === null;
   }
   if (inspectEl) {
     if (dayPack) {
@@ -2113,16 +2109,6 @@ function renderMarketDifficulty24h(hist) {
       }
     });
     panel.addEventListener("click", (e) => {
-      const stepBtn = e.target.closest("[data-diff-step]");
-      if (stepBtn) {
-        const delta = Number(stepBtn.dataset.diffStep || 0);
-        if (_diffSelectedIdx !== null && delta !== 0) {
-          _diffSelectedIdx = Math.max(0, Math.min(287, _diffSelectedIdx + delta));
-          _diffHoverIdx = null;
-          _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
-        }
-        return;
-      }
       const dayBtn = e.target.closest("[data-diff-day]");
       if (dayBtn) {
         const nextDay = dayBtn.dataset.diffDay;
