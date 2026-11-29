@@ -672,17 +672,15 @@ class TestInvestorDashboard(unittest.TestCase):
             })
 
         out = _build_market_difficulty_24h(rows, anchor_ts, tz8)
-        self.assertEqual(len(out["slots"]), 12)
+        self.assertEqual(out["mode"], "auto_regime")
+        self.assertEqual(len(out["slots"]), 2, f"Expected 2 auto-detected regimes, got {out['slots']}")
         self.assertTrue(out["slots"][-1]["is_current"])
-        self.assertEqual(out["slots"][-1]["label"], "18-20")
 
-        by_lbl = {s["label"]: s for s in out["slots"]}
-        hard_slot = by_lbl["14-16"]
-        easy_slot = by_lbl["16-18"]
-        self.assertIsNotNone(hard_slot["score"])
-        self.assertIsNotNone(easy_slot["score"])
-        self.assertGreaterEqual(hard_slot["score"], 7.5, f"Deadwater+reversal slot must score severe, got {hard_slot}")
-        self.assertLessEqual(easy_slot["score"], 4.5, f"Smooth trend slot must score favorable, got {easy_slot}")
+        hard_slot, easy_slot = out["slots"][0], out["slots"][1]
+        self.assertEqual(hard_slot["windows"], 16)
+        self.assertEqual(easy_slot["windows"], 16)
+        self.assertGreaterEqual(hard_slot["score"], 7.5, f"Deadwater+reversal phase must score severe, got {hard_slot}")
+        self.assertLessEqual(easy_slot["score"], 4.5, f"Smooth trend phase must score favorable, got {easy_slot}")
         self.assertGreater(hard_slot["score"] - easy_slot["score"], 3.0)
         self.assertEqual(out["overall"]["windows"], 32)
 

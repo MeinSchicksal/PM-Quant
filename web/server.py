@@ -1254,16 +1254,136 @@ def _score_difficulty_rows(rows: list):
     }
 
 
-def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dict:
-    """Slice the last 24 hours into 12 two-hour buckets and compute objective market difficulty."""
-    now_dt = datetime.datetime.fromtimestamp(anchor_ts, tz)
-    cur_h2 = (now_dt.hour // 2) * 2
-    cur_slot_start = now_dt.replace(hour=cur_h2, minute=0, second=0, microsecond=0)
-    slot_starts = [cur_slot_start - datetime.timedelta(hours=2 * (11 - i)) for i in range(12)]
-    earliest_ts = slot_starts[0].timestamp()
-    latest_ts = (cur_slot_start + datetime.timedelta(hours=2)).timestamp()
+def _format_duration_zh(minutes: int) -> str:
+    m = max(5, int(minutes))
+    if m < 60:
+        return f"{m}分钟"
+    h, rem = divmod(m, 60)
+    return f"{h}小时{rem}分" if rem else f"{h}小时"
 
-    buckets_map = {int(dt.timestamp()): [] for dt in slot_starts}
+
+def _auto_segment_difficulty_rows(
+    rows: list,
+    min_seg_windows: int = 6,
+    max_segments: int = 8,
+    merge_diff: float = 1.15,
+) -> list:
+    """Automatically segment chronological 5m windows into variable-length market regime phases.
+
+    Uses outage-aware bottom-up agglomerative merging + local boundary contrast refinement
+    purely on objective market difficulty scores (zero PnL feedback, O(N) over <=288 windows).
+    """
+    if not rows:
+        return []
+    if len(rows) <= min_seg_windows:
+        return [rows]
+
+    def _row_start(r: dict) -> float:
+        st = _num(r.get("start"))
+        if st <= 0:
+            slug_s = str(r.get("slug") or "")
+            if slug_s.rsplit("-", 1)[-1].isdigit():
+                st = float(slug_s.rsplit("-", 1)[-1])
+        return st
+
+    def _row_end(r: dict) -> float:
+        en = _num(r.get("end"))
+        if en > 0:
+            return en
+        st = _row_start(r)
+        return st + 300.0 if st > 0 else 0.0
+
+    def _seg_gap(a: list, b: list) -> float:
+        return _row_start(b[0]) - _row_end(a[-1])
+
+    # 1. Split across >25m outage/idle gaps
+    runs = []
+    cur = [rows[0]]
+    for r in rows[1:]:
+        if _row_start(r) - _row_end(cur[-1]) > 1500.0:
+            runs.append(cur)
+            cur = [r]
+        else:
+            cur.append(r)
+    runs.append(cur)
+
+    # 2. Seed each contiguous run with atomic ~30m chunks
+    segs = []
+    for run in runs:
+        if len(run) <= min_seg_windows:
+            segs.append(run)
+            continue
+        i = 0
+        while i < len(run):
+            rem = len(run) - i
+            if rem < int(min_seg_windows * 1.5):
+                segs.append(run[i:])
+                break
+            segs.append(run[i:i + min_seg_windows])
+            i += min_seg_windows
+
+    # 3. Bottom-up merge of most similar adjacent contiguous chunks
+    while len(segs) > 1:
+        scores = [_score_difficulty_rows(s) for s in segs]
+        best_idx = None
+        best_cost = 1e9
+        for i in range(len(segs) - 1):
+            if _seg_gap(segs[i], segs[i + 1]) > 1500.0:
+                continue
+            s1, s2 = scores[i], scores[i + 1]
+            if not s1 or not s2:
+                continue
+            diff = abs(s1["score"] - s2["score"])
+            same_lvl = (s1["level"] == s2["level"])
+            cost = diff - (0.35 if same_lvl else 0.0)
+            if cost < best_cost:
+                best_cost = cost
+                best_idx = i
+        if best_idx is None:
+            break
+        s1, s2 = scores[best_idx], scores[best_idx + 1]
+        raw_diff = abs(s1["score"] - s2["score"])
+        same_lvl = (s1["level"] == s2["level"])
+        if len(segs) <= max_segments and not same_lvl and raw_diff >= merge_diff:
+            break
+        if len(segs) <= max_segments and same_lvl and raw_diff >= 1.8:
+            break
+        segs[best_idx] = segs[best_idx] + segs[best_idx + 1]
+        del segs[best_idx + 1]
+
+    # 4. Local boundary refinement (+-1..4 windows) to snap split points onto true regime transitions
+    for i in range(len(segs) - 1):
+        if _seg_gap(segs[i], segs[i + 1]) > 1500.0:
+            continue
+        combined = segs[i] + segs[i + 1]
+        orig_split = len(segs[i])
+        sc_a = _score_difficulty_rows(segs[i])
+        sc_b = _score_difficulty_rows(segs[i + 1])
+        if not sc_a or not sc_b:
+            continue
+        best_split = orig_split
+        best_contrast = abs(sc_a["score"] - sc_b["score"])
+        lo = max(min_seg_windows, orig_split - 4)
+        hi = min(len(combined) - min_seg_windows, orig_split + 4)
+        for sp in range(lo, hi + 1):
+            sa = _score_difficulty_rows(combined[:sp])
+            sb = _score_difficulty_rows(combined[sp:])
+            if sa and sb:
+                c_val = abs(sa["score"] - sb["score"])
+                if c_val > best_contrast + 0.05:
+                    best_contrast = c_val
+                    best_split = sp
+        segs[i] = combined[:best_split]
+        segs[i + 1] = combined[best_split:]
+
+    return segs
+
+
+def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dict:
+    """Automatically segment the last 24 hours into variable-length objective market difficulty phases."""
+    earliest_ts = float(anchor_ts) - 86400.0
+    latest_ts = float(anchor_ts) + 300.0
+
     all_24h_rows = []
     for r in (recent_rows or []):
         st_ts = _num(r.get("start"))
@@ -1273,46 +1393,64 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz) -> dic
                 st_ts = float(slug_s.rsplit("-", 1)[-1])
         if st_ts < earliest_ts or st_ts >= latest_ts:
             continue
-        all_24h_rows.append(r)
-        dt = datetime.datetime.fromtimestamp(st_ts, tz)
-        b_dt = dt.replace(hour=(dt.hour // 2) * 2, minute=0, second=0, microsecond=0)
-        bk_key = int(b_dt.timestamp())
-        if bk_key in buckets_map:
-            buckets_map[bk_key].append(r)
+        all_24h_rows.append((st_ts, r))
 
+    all_24h_rows.sort(key=lambda x: x[0])
+    ordered_rows = [r for _, r in all_24h_rows]
+    overall = _score_difficulty_rows(ordered_rows)
+    segs = _auto_segment_difficulty_rows(ordered_rows)
+
+    total_win = max(1, sum(len(s) for s in segs))
     slots = []
-    cur_key = int(cur_slot_start.timestamp())
-    for dt in slot_starts:
-        bk_key = int(dt.timestamp())
-        dt_end = dt + datetime.timedelta(hours=2)
-        h_s = f"{dt.hour:02d}"
-        h_e = f"{dt_end.hour:02d}"
-        label = f"{h_s}-{h_e}"
-        full_range = f"{dt.strftime('%m/%d')} {h_s}:00 ~ {h_e}:00"
-        rows = buckets_map.get(bk_key, [])
-        scored = _score_difficulty_rows(rows)
+    for idx, seg in enumerate(segs):
+        scored = _score_difficulty_rows(seg)
+        if not scored:
+            continue
+        st_ts = _num(seg[0].get("start"))
+        if st_ts <= 0:
+            slug_s = str(seg[0].get("slug") or "")
+            st_ts = float(slug_s.rsplit("-", 1)[-1]) if slug_s.rsplit("-", 1)[-1].isdigit() else 0.0
+        en_ts = _num(seg[-1].get("end")) or (
+            (_num(seg[-1].get("start")) + 300.0) if _num(seg[-1].get("start")) > 0 else (st_ts + len(seg) * 300.0)
+        )
+        dt_s = datetime.datetime.fromtimestamp(st_ts, tz)
+        dt_e = datetime.datetime.fromtimestamp(en_ts, tz)
+        t_s = dt_s.strftime("%H:%M")
+        t_e = dt_e.strftime("%H:%M")
+        same_day = dt_s.strftime("%m/%d") == dt_e.strftime("%m/%d")
+        full_range = (
+            f"{dt_s.strftime('%m/%d')} {t_s} ~ {t_e}"
+            if same_day
+            else f"{dt_s.strftime('%m/%d')} {t_s} ~ {dt_e.strftime('%m/%d')} {t_e}"
+        )
+        dur_min = max(5, len(seg) * 5)
         slots.append({
-            "start_ts": bk_key,
-            "label": label,
+            "start_ts": int(st_ts),
+            "end_ts": int(en_ts),
+            "label": f"{t_s}~{t_e}",
+            "start_label": t_s,
+            "end_label": t_e,
             "full_range": full_range,
-            "is_current": bk_key == cur_key,
-            "windows": scored["windows"] if scored else 0,
-            "score": scored["score"] if scored else None,
-            "level": scored["level"] if scored else "empty",
-            "level_text": scored["level_text"] if scored else "暂无数据",
-            "vol_bps": scored["vol_bps"] if scored else None,
-            "coinflip_pct": scored["coinflip_pct"] if scored else None,
-            "brier_market": scored["brier_market"] if scored else None,
-            "traded": scored["traded"] if scored else 0,
-            "wins": scored["wins"] if scored else 0,
-            "losses": scored["losses"] if scored else 0,
-            "pnl": scored["pnl"] if scored else 0.0,
+            "duration_min": dur_min,
+            "duration_text": _format_duration_zh(dur_min),
+            "width_pct": round(len(seg) / total_win * 100.0, 2),
+            "is_current": idx == len(segs) - 1,
+            "windows": scored["windows"],
+            "score": scored["score"],
+            "level": scored["level"],
+            "level_text": scored["level_text"],
+            "vol_bps": scored["vol_bps"],
+            "coinflip_pct": scored["coinflip_pct"],
+            "brier_market": scored["brier_market"],
+            "traded": scored["traded"],
+            "wins": scored["wins"],
+            "losses": scored["losses"],
+            "pnl": scored["pnl"],
         })
 
-    overall = _score_difficulty_rows(all_24h_rows)
     return {
         "anchor_ts": round(anchor_ts, 1),
-        "slot_hours": 2,
+        "mode": "auto_regime",
         "overall": overall,
         "slots": slots,
     }

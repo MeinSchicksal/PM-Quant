@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.1">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.2">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -514,12 +514,12 @@
         </section>
       </div>
 
-      <!-- Row 4: Objective 24h Market Difficulty Timeline (12 x 2h Slots, 1-10 Score) -->
+      <!-- Row 4: Objective 24h Market Difficulty Auto-Segmented Regime Timeline -->
       <section class="panel difficulty-panel" id="market-difficulty-panel" aria-label="近24小时客观行情难度评分">
         <div class="diff-head">
           <div class="diff-head-left">
             <h2>近 24 小时行情难度</h2>
-            <span class="bento-panel-sub">1~10 分纯客观盘面评分（按波动率、贴线拉锯与反转意外度计算，与策略盈亏独立）</span>
+            <span class="bento-panel-sub">按盘面变盘自动切分阶段（不固定时长 · 1~10 分纯客观盘面评分，与策略盈亏独立）</span>
           </div>
           <div class="diff-head-right">
             <div class="diff-legend" aria-hidden="true">
@@ -535,8 +535,12 @@
             </div>
           </div>
         </div>
-        <div class="diff-slots-grid" id="difficulty-slots-grid" role="list" aria-label="近24小时每2小时行情难度分布"></div>
-        <div class="diff-detail-bar" id="difficulty-detail-bar" aria-live="polite">等待 5 分钟窗口结算后生成近 24 小时难度画像</div>
+        <div class="diff-ribbon-wrap" id="difficulty-ribbon-wrap" hidden>
+          <div class="diff-ribbon" id="difficulty-ribbon" role="list" aria-label="近24小时变盘时长比例色带"></div>
+          <div class="diff-ribbon-axis" id="difficulty-ribbon-axis" aria-hidden="true"></div>
+        </div>
+        <div class="diff-segs-list" id="difficulty-slots-grid" role="list" aria-label="自动切分行情阶段列表"></div>
+        <div class="diff-detail-bar" id="difficulty-detail-bar" aria-live="polite">等待 5 分钟窗口结算后自动识别行情阶段</div>
       </section>
     </section>
 
@@ -1136,6 +1140,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.1"></script>
+  <script src="/static/app.js?v=3.6.2"></script>
 </body>
 </html>
