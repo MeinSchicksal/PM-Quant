@@ -2688,13 +2688,16 @@ function drawStatementBarChart(items) {
   const rawMax = Math.max(0, ...pnls);
   const rawMin = Math.min(0, ...pnls);
   const span = Math.max(0.5, rawMax - rawMin);
-  const yMax = rawMax > 0 ? rawMax + span * 0.16 : span * 0.12;
-  const yMin = rawMin < 0 ? rawMin - span * 0.16 : -span * 0.08;
+  // Keep zero anchored cleanly at bottom/top when all bars share one sign (no cramped ghost ticks)
+  const yMax = rawMax > 0 ? rawMax + span * 0.16 : 0;
+  const yMin = rawMin < 0 ? rawMin - span * 0.16 : 0;
+  const effMax = (yMax === 0 && yMin === 0) ? 1.0 : yMax;
+  const effMin = yMin;
 
   ctx.font = "500 10.5px Inter, -apple-system, sans-serif";
   const maxLblW = Math.max(
-    ctx.measureText(fmtMoney(yMax, true)).width,
-    ctx.measureText(fmtMoney(yMin, true)).width,
+    ctx.measureText(fmtMoney(effMax, true)).width,
+    ctx.measureText(fmtMoney(effMin, true)).width,
     ctx.measureText(fmtMoney(0, false)).width
   );
   const padL = Math.max(displayCurrency === "CNY" ? 64 : 54, Math.min(106, Math.ceil(maxLblW) + 14));
@@ -2703,16 +2706,24 @@ function drawStatementBarChart(items) {
   const padB = 28;
   const plotW = Math.max(40, w - padL - padR);
   const plotH = Math.max(60, h - padT - padB);
-  const yToPx = (val) => padT + ((yMax - val) / Math.max(1e-6, yMax - yMin)) * plotH;
+  const yToPx = (val) => padT + ((effMax - val) / Math.max(1e-6, effMax - effMin)) * plotH;
   const zeroY = yToPx(0);
 
-  // Horizontal grid lines (3-4 clean ticks)
-  const yTicks = [yMax, 0, yMin].filter((v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 1e-4);
-  if (yMax > 0.2) yTicks.push(yMax * 0.5);
-  if (yMin < -0.2) yTicks.push(yMin * 0.5);
-  yTicks.forEach((v) => {
+  // Build clean non-overlapping Y-axis ticks (always prioritize 0-axis, enforce >=22px vertical gap)
+  const rawTicks = [0];
+  if (effMax > 1e-6) {
+    rawTicks.push(effMax, effMax * 0.5);
+  }
+  if (effMin < -1e-6) {
+    rawTicks.push(effMin, effMin * 0.5);
+  }
+  const drawnYs = [];
+  rawTicks.forEach((v) => {
     const py = yToPx(v);
     if (py < padT - 2 || py > padT + plotH + 2) return;
+    if (drawnYs.some((existingPy) => Math.abs(existingPy - py) < 22)) return;
+    drawnYs.push(py);
+
     ctx.beginPath();
     ctx.moveTo(padL, py);
     ctx.lineTo(w - padR, py);
