@@ -7529,10 +7529,21 @@ html[data-theme="dark"] .prob-teal {
    ROW 4: FULL-DAY 288-CELL (5M EACH) PROFITABILITY DIFFICULTY MATRIX
    ========================================================================== */
 #view-overview .panel.difficulty-panel {
+  --diff-tailwind: #2ea67e;
+  --diff-neutral:  #4f8df7;
+  --diff-headwind: #e5862e;
+  --diff-severe:   #ec5e66;
   display: flex;
   flex-direction: column;
   gap: 16px;
   padding: 22px 24px;
+}
+
+[data-theme="dark"] #view-overview .panel.difficulty-panel {
+  --diff-tailwind: #16946b;
+  --diff-neutral:  #3574e2;
+  --diff-headwind: #cf7222;
+  --diff-severe:   #d84b56;
 }
 
 .difficulty-panel .bento-panel-head.diff-head {
@@ -7629,10 +7640,10 @@ html[data-theme="dark"] .prob-teal {
 }
 
 .ddb-seg.is-empty    { background: var(--border); opacity: 0.45; cursor: default; }
-.ddb-seg.is-tailwind { background: #0e9f6e; }
-.ddb-seg.is-neutral  { background: #3b82f6; }
-.ddb-seg.is-headwind { background: #e67a19; }
-.ddb-seg.is-severe   { background: #eb4d55; }
+.ddb-seg.is-tailwind { background: var(--diff-tailwind); }
+.ddb-seg.is-neutral  { background: var(--diff-neutral); }
+.ddb-seg.is-headwind { background: var(--diff-headwind); }
+.ddb-seg.is-severe   { background: var(--diff-severe); }
 
 .diff-duration-bar.has-level-filter .ddb-seg {
   opacity: 0.22;
@@ -7713,19 +7724,19 @@ html[data-theme="dark"] .prob-teal {
   flex-shrink: 0;
 }
 
-.dl-dot.is-tailwind { background: #0e9f6e; }
-.dl-dot.is-neutral  { background: #3b82f6; }
-.dl-dot.is-headwind { background: #e67a19; }
-.dl-dot.is-severe   { background: #eb4d55; }
+.dl-dot.is-tailwind { background: var(--diff-tailwind); }
+.dl-dot.is-neutral  { background: var(--diff-neutral); }
+.dl-dot.is-headwind { background: var(--diff-headwind); }
+.dl-dot.is-severe   { background: var(--diff-severe); }
 
-/* Legend swatch matching traded squares (same 5px rectangle + crisp bottom white indicator bar) */
+/* Legend swatch matching traded squares (exact same base color + crisp bottom white line) */
 .dl-traded-swatch {
   position: relative;
   display: inline-block;
   width: 15px;
   height: 11px;
   border-radius: 3px;
-  background: #3b82f6;
+  background: var(--diff-neutral);
   flex-shrink: 0;
 }
 
@@ -7969,23 +7980,17 @@ html[data-theme="dark"] .prob-teal {
   background: var(--accent-soft);
 }
 
-/* Skipped Rounds: Calm 74% Tint of the Unified 4 Dashboard Colors + Crisp White Text */
-.dm-cell.is-tailwind { background: rgba(14, 159, 110, 0.72); color: #ffffff; }
-.dm-cell.is-neutral  { background: rgba(59, 130, 246, 0.74); color: #ffffff; }
-.dm-cell.is-headwind { background: rgba(230, 122, 25, 0.74); color: #ffffff; }
-.dm-cell.is-severe   { background: rgba(235, 77, 85, 0.74); color: #ffffff; }
+/* Unified 4-Color Solid Palette: Exact Same Color Across Duration Bar, Legend & All Cells */
+.dm-cell.is-tailwind { background: var(--diff-tailwind); color: #ffffff; }
+.dm-cell.is-neutral  { background: var(--diff-neutral);  color: #ffffff; }
+.dm-cell.is-headwind { background: var(--diff-headwind); color: #ffffff; }
+.dm-cell.is-severe   { background: var(--diff-severe);   color: #ffffff; }
 
-/* Traded Rounds: Same Uniform Rectangle + 100% Solid Color + Crisp Bottom White Indicator Bar */
+/* Traded Rounds: Keep Exact Same Color — Only Draw a Crisp Bottom White Underline */
 .dm-cell.is-traded {
   padding-bottom: 4px;
   font-weight: 700;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
 }
-
-.dm-cell.is-traded.is-tailwind { background: #0e9f6e; }
-.dm-cell.is-traded.is-neutral  { background: #3b82f6; }
-.dm-cell.is-traded.is-headwind { background: #e67a19; }
-.dm-cell.is-traded.is-severe   { background: #eb4d55; }
 
 .dm-cell.is-traded::after {
   content: "";
@@ -7993,10 +7998,10 @@ html[data-theme="dark"] .prob-teal {
   left: 50%;
   bottom: 3px;
   width: 14px;
-  height: 2.5px;
+  height: 2px;
   transform: translateX(-50%);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.95);
   pointer-events: none;
 }
 
@@ -8029,16 +8034,6 @@ html[data-theme="dark"] .prob-teal {
 [data-theme="dark"] .dm-cell.is-empty {
   background: rgba(148, 163, 184, 0.08);
 }
-
-[data-theme="dark"] .dm-cell.is-tailwind { background: rgba(14, 159, 110, 0.56); }
-[data-theme="dark"] .dm-cell.is-neutral  { background: rgba(59, 130, 246, 0.58); }
-[data-theme="dark"] .dm-cell.is-headwind { background: rgba(230, 122, 25, 0.58); }
-[data-theme="dark"] .dm-cell.is-severe   { background: rgba(235, 77, 85, 0.58); }
-
-[data-theme="dark"] .dm-cell.is-traded.is-tailwind { background: #0e9f6e; }
-[data-theme="dark"] .dm-cell.is-traded.is-neutral  { background: #3b82f6; }
-[data-theme="dark"] .dm-cell.is-traded.is-headwind { background: #e67a19; }
-[data-theme="dark"] .dm-cell.is-traded.is-severe   { background: #eb4d55; }
 
 @media (max-width: 1220px) {
   .diff-matrix-axis,
