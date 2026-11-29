@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.4">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.5">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -514,20 +514,17 @@
         </section>
       </div>
 
-      <!-- Row 4: Objective 24h Per-Round Profitability Difficulty & Composite Score -->
-      <section class="panel difficulty-panel" id="market-difficulty-panel" aria-label="近24小时逐轮盈利难度评分">
+      <!-- Row 4: Full-Day 288-Cell (5m Each) Profitability Difficulty Matrix & Color Duration Bar -->
+      <section class="panel difficulty-panel" id="market-difficulty-panel" aria-label="全天盈利难度分布">
         <div class="bento-panel-head diff-head">
           <div>
-            <h2>近 24 小时盈利难度</h2>
-            <span class="bento-panel-sub">按每 5 分钟轮次概率曲线独立打分，汇总综合难度（1~10 分，与策略盈亏独立）</span>
+            <h2>全天盈利难度分布</h2>
+            <span class="bento-panel-sub">每 5 分钟一格（共 288 格），按当轮概率曲线客观评分（1~10 分，与策略盈亏独立）</span>
           </div>
           <div class="diff-head-controls">
-            <div class="curve-range-toggle diff-view-toggle" id="diff-view-toggle" role="group" aria-label="难度明细视图切换">
-              <button type="button" class="curve-range-btn active" data-diff-view="rounds">逐轮</button>
-              <button type="button" class="curve-range-btn" data-diff-view="phases">阶段</button>
-            </div>
-            <span class="curve-head-divider" aria-hidden="true"></span>
-            <div class="diff-overall" id="diff-overall-wrap" title="近 24 小时全部已结算轮次独立评分的综合均值">
+            <div class="curve-range-toggle diff-day-toggle" id="diff-day-toggle" role="group" aria-label="日期切换" hidden></div>
+            <span class="curve-head-divider" id="diff-day-divider" aria-hidden="true" hidden></span>
+            <div class="diff-overall" id="diff-overall-wrap" title="当日全部已结算轮次独立评分的综合均值">
               <strong class="diff-overall-score" id="diff-overall-score">--</strong>
               <span class="diff-overall-max">/ 10</span>
               <span class="diff-level-chip is-empty" id="diff-overall-level">等待数据</span>
@@ -535,25 +532,27 @@
           </div>
         </div>
 
-        <div class="diff-timeline-box" id="difficulty-ribbon-wrap" hidden>
-          <div class="diff-timeline-bar" id="difficulty-ribbon" role="list" aria-label="近24小时逐轮盈利难度时间轴"></div>
-          <div class="diff-timeline-meta">
-            <div class="diff-timeline-summary" id="difficulty-ribbon-axis"></div>
-            <div class="diff-legend" aria-hidden="true">
-              <span><i class="dl-dot is-tailwind"></i>好赚 1–3</span>
-              <span><i class="dl-dot is-neutral"></i>一般 4–5</span>
-              <span><i class="dl-dot is-headwind"></i>偏难 6–7</span>
-              <span><i class="dl-dot is-severe"></i>极难 8–10</span>
-            </div>
-          </div>
+        <!-- Whole-Day Color Duration Bar (Matches .exec-share-block) -->
+        <div class="diff-duration-box" id="difficulty-duration-box">
+          <div class="diff-duration-bar" id="difficulty-duration-bar" role="img" aria-label="全天各难度颜色持续时长占比"></div>
+          <div class="diff-duration-legend" id="difficulty-duration-legend"></div>
         </div>
 
-        <div class="diff-table-wrap">
-          <div class="diff-table-head" id="difficulty-table-head" hidden aria-hidden="true"></div>
-          <div class="diff-table-scroll">
-            <div class="diff-table-body" id="difficulty-slots-grid" role="list" aria-label="盈利难度评分明细"></div>
+        <!-- 288 Five-Minute Cells Matrix (12 Rows x 24 Cols Desktop / 24 Rows x 12 Cols Mobile) -->
+        <div class="diff-matrix-wrap">
+          <div class="diff-matrix-axis" id="difficulty-matrix-axis" aria-hidden="true">
+            <span class="dma-corner">时间</span>
+            <div class="dma-half">
+              <span>:00</span><span>:15</span><span>:30</span><span>:45</span>
+            </div>
+            <div class="dma-half dma-half-2">
+              <span>+1h</span><span>:15</span><span>:30</span><span>:45</span>
+            </div>
           </div>
+          <div class="diff-matrix-grid" id="difficulty-slots-grid" role="grid" aria-label="全天288个5分钟轮次盈利难度方块"></div>
         </div>
+
+        <div class="diff-inspect-line" id="difficulty-inspect-line" aria-live="polite">等待 5 分钟轮次结算后呈现评分</div>
       </section>
     </section>
 
@@ -1153,6 +1152,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.4"></script>
+  <script src="/static/app.js?v=3.6.5"></script>
 </body>
 </html>

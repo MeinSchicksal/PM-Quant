@@ -727,22 +727,36 @@ class TestInvestorDashboard(unittest.TestCase):
                 })
 
             out = _build_market_difficulty_24h(rows, anchor_ts, tz8, ledger_dir=tmp)
-            self.assertEqual(out["mode"], "per_round_profit")
-            self.assertEqual(len(out["rounds"]), 24)
-            self.assertEqual(len(out["slots"]), 2, f"Expected 2 auto-detected regimes, got {out['slots']}")
-            self.assertTrue(out["slots"][-1]["is_current"])
+            self.assertEqual(out["mode"], "day_grid_288")
+            self.assertEqual(len(out["cells"]), 288)
+            self.assertEqual(len(out["duration_bars"]), 4)
 
+            scored_cells = [c for c in out["cells"] if c["score"] is not None]
+            self.assertEqual(len(scored_cells), 24)
             # Overall composite score must strictly equal arithmetic mean of per-round scores
-            expected_mean = round(sum(r["score"] for r in out["rounds"]) / len(out["rounds"]), 1)
+            expected_mean = round(sum(c["score"] for c in scored_cells) / len(scored_cells), 1)
             self.assertEqual(out["overall"]["score"], expected_mean)
             self.assertEqual(out["overall"]["windows"], 24)
             self.assertEqual(out["overall"]["counts"]["severe"], 12)
             self.assertEqual(out["overall"]["counts"]["tailwind"], 12)
 
-            hard_slot, easy_slot = out["slots"][0], out["slots"][1]
-            self.assertGreaterEqual(hard_slot["score"], 7.5)
-            self.assertLess(easy_slot["score"], 3.5)
-            self.assertGreater(hard_slot["score"] - easy_slot["score"], 5.0)
+            # Duration bars must accurately report minutes & percentage per color
+            bar_map = {b["level"]: b for b in out["duration_bars"]}
+            self.assertEqual(bar_map["severe"]["minutes"], 60)
+            self.assertEqual(bar_map["severe"]["duration_text"], "1小时")
+            self.assertEqual(bar_map["severe"]["pct"], 50.0)
+            self.assertEqual(bar_map["tailwind"]["minutes"], 60)
+            self.assertEqual(bar_map["tailwind"]["duration_text"], "1小时")
+            self.assertEqual(bar_map["tailwind"]["pct"], 50.0)
+            self.assertEqual(bar_map["neutral"]["minutes"], 0)
+            self.assertEqual(bar_map["headwind"]["minutes"], 0)
+
+            # Verify exact slot positioning: 14:00 = idx 168 (severe), 15:00 = idx 180 (tailwind)
+            self.assertEqual(out["cells"][168]["label"], "14:00~14:05")
+            self.assertEqual(out["cells"][168]["level"], "severe")
+            self.assertEqual(out["cells"][180]["label"], "15:00~15:05")
+            self.assertEqual(out["cells"][180]["level"], "tailwind")
+            self.assertEqual(out["cells"][0]["level"], "empty")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

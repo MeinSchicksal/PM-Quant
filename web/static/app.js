@@ -1704,54 +1704,145 @@ function updateOverview(live, hist) {
   renderMarketDifficulty24h(hist);
 }
 
-let _diffSelectedSlotTs = null;
-let _diffHoverSlotTs = null;
-let _diffViewMode = "rounds"; // "rounds" (逐轮评分) | "phases" (阶段汇总)
+let _diffSelectedIdx = null;
+let _diffHoverIdx = null;
+let _diffFilterLevel = null;
+let _diffDayId = "today";
 let _diffLastHist = null;
 
-function _syncDifficultyActiveState(panel) {
-  if (!panel) return;
-  const activeTs = _diffHoverSlotTs !== null ? _diffHoverSlotTs : _diffSelectedSlotTs;
-  const ribbonEl = $("difficulty-ribbon");
-  if (ribbonEl) {
-    ribbonEl.classList.toggle("has-active", activeTs !== null);
+function _getActiveDiffDay(data) {
+  if (!data) return null;
+  const days = Array.isArray(data.days) ? data.days : [];
+  if (days.length > 0) {
+    const found = days.find((d) => d.id === _diffDayId);
+    return found || days[0];
   }
-  panel.querySelectorAll("[data-slot-ts]").forEach((el) => {
-    const ts = Number(el.dataset.slotTs);
-    el.classList.toggle("is-active", activeTs !== null && ts === activeTs);
-    el.classList.toggle("is-selected", _diffSelectedSlotTs !== null && ts === _diffSelectedSlotTs);
-  });
+  if (Array.isArray(data.cells)) {
+    return {
+      id: "today",
+      title: "今日",
+      day_key: data.day_key || "",
+      day_label: "",
+      total_slots: 288,
+      settled_slots: data.overall?.windows || 0,
+      settled_duration_text: "",
+      overall: data.overall || null,
+      duration_bars: Array.isArray(data.duration_bars) ? data.duration_bars : [],
+      cells: data.cells,
+    };
+  }
+  return null;
+}
+
+function _formatDiffInspect(cell, dayPack) {
+  if (cell && cell.score !== null && cell.score !== undefined) {
+    const pat = cell.pattern ? `（${escapeHtml(cell.pattern)}）` : "";
+    const trap = cell.max_loser_pct !== null && cell.max_loser_pct !== undefined
+      ? ` · 反向诱骗 ${Math.round(Number(cell.max_loser_pct))}%`
+      : "";
+    const cross = cell.crosses !== null && cell.crosses !== undefined
+      ? ` · 穿线 ${cell.crosses} 次`
+      : "";
+    const sweet = cell.sweet_s !== null && cell.sweet_s !== undefined
+      ? ` · 买点 ${cell.sweet_s}s`
+      : "";
+    let strat = " · 本轮观望";
+    if (cell.traded) {
+      const cls = cell.pnl > 1e-4 ? "up" : cell.pnl < -1e-4 ? "down" : "";
+      const tag = cell.pnl > 1e-4 ? "胜" : cell.pnl < -1e-4 ? "负" : "平";
+      strat = ` · 策略 ${tag} <b class="${cls}">${fmtMoney(cell.pnl, true)}</b>`;
+    }
+    return `
+      <span class="dil-time">${escapeHtml(cell.label)}</span>
+      <span class="dil-sep">·</span>
+      <span><i class="dl-dot is-${cell.level || "neutral"}"></i> <b>${Number(cell.score).toFixed(1)} 分</b> ${escapeHtml(cell.level_text || "")}${pat}</span>
+      <span>${trap}${cross}${sweet}${strat}</span>
+    `;
+  }
+  if (cell && cell.level === "empty") {
+    return `<span class="dil-time">${escapeHtml(cell.label)}</span><span class="dil-sep">·</span><span>${cell.is_current ? "当前进行中，结算后自动评分" : "该时段暂无结算记录"}</span>`;
+  }
+  const ov = dayPack?.overall;
+  if (ov && ov.windows > 0) {
+    const trTxt = ov.traded > 0
+      ? `策略 ${ov.traded} 场（${ov.wins}胜 ${ov.losses}负，<b class="${ov.pnl > 1e-4 ? "up" : ov.pnl < -1e-4 ? "down" : ""}">${fmtMoney(ov.pnl, true)}</b>）`
+      : "当日策略观望";
+    return `
+      <span>当日已结算 <b>${ov.windows}</b> / 288 轮（${escapeHtml(dayPack.settled_duration_text || "")}）</span>
+      <span class="dil-sep">·</span>
+      <span>${trTxt}</span>
+      <span class="dil-hint">· 悬停或点击任意方块查看单轮详情</span>
+    `;
+  }
+  return "当日尚无已结算 5 分钟轮次，完成首轮结算后将在对应时间格呈现评分";
+}
+
+function _syncDiffMatrixState(panel, dayPack) {
+  if (!panel) return;
+  const grid = $("difficulty-slots-grid");
+  const barEl = $("difficulty-duration-bar");
+  const legEl = $("difficulty-duration-legend");
+  const inspectEl = $("difficulty-inspect-line");
+
+  if (grid) {
+    grid.classList.toggle("has-level-filter", _diffFilterLevel !== null);
+    grid.querySelectorAll(".dm-cell").forEach((el) => {
+      const idx = Number(el.dataset.cellIdx);
+      const lvl = el.dataset.cellLevel || "empty";
+      el.classList.toggle("is-selected", _diffSelectedIdx !== null && idx === _diffSelectedIdx);
+      el.classList.toggle("is-match", _diffFilterLevel !== null && lvl === _diffFilterLevel);
+    });
+  }
+  if (barEl) {
+    barEl.classList.toggle("has-level-filter", _diffFilterLevel !== null);
+    barEl.querySelectorAll("[data-filter-level]").forEach((el) => {
+      el.classList.toggle("is-match", _diffFilterLevel !== null && el.dataset.filterLevel === _diffFilterLevel);
+    });
+  }
+  if (legEl) {
+    legEl.querySelectorAll("[data-filter-level]").forEach((el) => {
+      el.classList.toggle("is-active", _diffFilterLevel !== null && el.dataset.filterLevel === _diffFilterLevel);
+    });
+  }
+  if (inspectEl && dayPack) {
+    const targetIdx = _diffHoverIdx !== null ? _diffHoverIdx : _diffSelectedIdx;
+    const cell = (targetIdx !== null && Array.isArray(dayPack.cells)) ? dayPack.cells[targetIdx] : null;
+    setHtmlIfChanged(inspectEl, _formatDiffInspect(cell, dayPack));
+  }
 }
 
 function renderMarketDifficulty24h(hist) {
   const panel = $("market-difficulty-panel");
-  const ribbonWrap = $("difficulty-ribbon-wrap");
-  const ribbonEl = $("difficulty-ribbon");
-  const axisEl = $("difficulty-ribbon-axis");
-  const tableHead = $("difficulty-table-head");
-  const grid = $("difficulty-slots-grid");
+  const dayToggle = $("diff-day-toggle");
+  const dayDivider = $("diff-day-divider");
   const scoreEl = $("diff-overall-score");
   const levelEl = $("diff-overall-level");
-  const toggleEl = $("diff-view-toggle");
+  const durBarEl = $("difficulty-duration-bar");
+  const durLegEl = $("difficulty-duration-legend");
+  const grid = $("difficulty-slots-grid");
   if (!panel || !grid) return;
 
   _diffLastHist = hist;
   const data = hist?.market_difficulty_24h || null;
-  const rounds = Array.isArray(data?.rounds) ? data.rounds : [];
-  const slots = Array.isArray(data?.slots) ? data.slots : [];
-  const overall = data?.overall || null;
-  const isRounds = _diffViewMode === "rounds";
+  const days = Array.isArray(data?.days) ? data.days : [];
 
-  if (toggleEl) {
-    toggleEl.querySelectorAll("[data-diff-view]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.diffView === _diffViewMode);
-    });
+  if (dayToggle && dayDivider) {
+    const showDays = days.length > 1;
+    dayToggle.hidden = !showDays;
+    dayDivider.hidden = !showDays;
+    if (showDays) {
+      if (!days.some((d) => d.id === _diffDayId)) _diffDayId = days[0].id;
+      const tHtml = days.map((d) =>
+        `<button type="button" class="curve-range-btn${d.id === _diffDayId ? " active" : ""}" data-diff-day="${escapeHtml(d.id)}">${escapeHtml(d.title)}</button>`
+      ).join("");
+      setHtmlIfChanged(dayToggle, tHtml);
+    }
   }
 
-  const activeItems = isRounds ? rounds : slots;
-  if (_diffSelectedSlotTs !== null && !activeItems.some((x) => Number(x.start_ts) === Number(_diffSelectedSlotTs))) {
-    _diffSelectedSlotTs = null;
-  }
+  const dayPack = _getActiveDiffDay(data);
+  const overall = dayPack?.overall || null;
+  const bars = Array.isArray(dayPack?.duration_bars) ? dayPack.duration_bars : [];
+  const cells = Array.isArray(dayPack?.cells) ? dayPack.cells : [];
 
   if (scoreEl) {
     scoreEl.textContent = (overall && overall.score !== null && overall.score !== undefined)
@@ -1768,201 +1859,123 @@ function renderMarketDifficulty24h(hist) {
     }
   }
 
-  // Top proportional / per-round flat track
-  if (ribbonWrap && ribbonEl) {
-    ribbonWrap.hidden = activeItems.length === 0;
-    ribbonEl.classList.toggle("is-rounds", isRounds);
-    if (activeItems.length > 0) {
-      const ribHtml = isRounds
-        ? rounds.map((r) => {
-            const sc = Number(r.score || 0);
-            const trapTxt = r.max_loser_pct !== null && r.max_loser_pct !== undefined ? ` · 诱骗 ${r.max_loser_pct}%` : "";
-            const tip = `${r.full_range} · ${sc.toFixed(1)}分 ${r.level_text} (${r.pattern || ""})${trapTxt}`;
-            return `<button type="button" class="diff-tl-seg is-${r.level || "neutral"}" data-slot-ts="${r.start_ts}" style="flex:1 1 0%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="listitem"></button>`;
-          }).join("")
-        : slots.map((s) => {
-            const sc = Number(s.score || 0);
-            const tip = `${s.full_range} (${s.duration_text}) · 综合 ${sc.toFixed(1)}分 ${s.level_text} · ${s.windows} 轮`;
-            return `<button type="button" class="diff-tl-seg is-${s.level || "neutral"}" data-slot-ts="${s.start_ts}" style="flex:${Math.max(1, Number(s.windows || 1))} 1 0%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="listitem"></button>`;
-          }).join("");
-      setHtmlIfChanged(ribbonEl, ribHtml);
-
-      if (axisEl) {
-        const firstLbl = activeItems[0]?.start_label || "";
-        const lastLbl = activeItems[activeItems.length - 1]?.end_label || "";
-        const c = overall?.counts || {};
-        const ovWin = overall?.windows || rounds.length || 0;
-        const distTxt = `共 ${ovWin} 轮 · 好赚 ${c.tailwind || 0} / 一般 ${c.neutral || 0} / 偏难 ${c.headwind || 0} / 极难 ${c.severe || 0}`;
-        setHtmlIfChanged(
-          axisEl,
-          `<span class="dts-range">${escapeHtml(firstLbl)} – ${escapeHtml(lastLbl)}</span>` +
-          `<span class="dts-sep">·</span>` +
-          `<span>${distTxt}</span>`
-        );
-      }
+  // 1. Whole-day duration bar by color
+  if (durBarEl && durLegEl) {
+    const settled = Number(dayPack?.settled_slots || 0);
+    if (settled > 0 && bars.length > 0) {
+      const segsHtml = bars.map((b) => {
+        if (!b.count) return "";
+        const tip = `${b.label} (${b.range}分)：持续 ${b.duration_text}（${b.count} 轮 · ${b.pct}%）`;
+        return `<button type="button" class="ddb-seg is-${b.level}" data-filter-level="${b.level}" style="width:${b.pct}%" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"></button>`;
+      }).join("");
+      setHtmlIfChanged(durBarEl, segsHtml);
+    } else {
+      setHtmlIfChanged(durBarEl, `<span class="ddb-seg is-empty" style="width:100%"></span>`);
     }
-  }
 
-  if (tableHead) {
-    tableHead.hidden = activeItems.length === 0;
-    tableHead.classList.toggle("is-rounds", isRounds);
-    if (activeItems.length > 0) {
-      const headHtml = isRounds
-        ? `
-          <span>轮次</span>
-          <span>盈利难度</span>
-          <span>盘面形态</span>
-          <span class="is-right" title="盘中败方概率曾冲到的最高值，越高越容易诱骗反杀">反向诱骗</span>
-          <span class="is-right" title="概率曲线穿越 50% 中轴次数">穿线</span>
-          <span class="is-right" title="胜方处于 0.52~0.74 黄金赔率区的停留秒数">黄金买点</span>
-          <span class="is-right">本轮策略</span>
-        `
-        : `
-          <span>时段</span>
-          <span>时长</span>
-          <span>综合难度</span>
-          <span class="is-right">好赚 / 极难</span>
-          <span class="is-right">均诱骗</span>
-          <span class="is-right">均买点</span>
-          <span class="is-right">同期策略</span>
-        `;
-      setHtmlIfChanged(tableHead, headHtml);
-    }
-  }
-
-  if (activeItems.length === 0) {
-    setHtmlIfChanged(grid, `<div class="diff-empty-note">当前尚无已结算 5 分钟轮次，完成首轮结算后将自动按轮次计算盈利难度</div>`);
-  } else if (isRounds) {
-    // Latest round on top for instant inspection
-    const revRounds = rounds.slice().reverse();
-    const rowsHtml = revRounds.map((r, idx) => {
-      const sc = Number(r.score || 0);
-      const pct = Math.max(8, Math.min(100, Math.round((sc / 10) * 100)));
-      const curTag = idx === 0 ? `<span class="dr-cur-tag">最新</span>` : "";
-      const trapTxt = r.max_loser_pct !== null && r.max_loser_pct !== undefined ? `${Math.round(Number(r.max_loser_pct))}%` : "--";
-      const crossTxt = r.crosses !== null && r.crosses !== undefined ? `${r.crosses} 次` : "--";
-      const sweetTxt = r.sweet_s !== null && r.sweet_s !== undefined ? `${r.sweet_s}s` : "--";
-      let stratHtml = `<span class="dr-strat-flat">观望</span>`;
-      if (r.traded) {
-        const pnlCls = r.pnl > 1e-4 ? "up" : r.pnl < -1e-4 ? "down" : "";
-        const resTag = r.pnl > 1e-4 ? "胜" : r.pnl < -1e-4 ? "负" : "平";
-        stratHtml = `
-          <span class="dr-strat-meta">${resTag}</span>
-          <strong class="dr-strat-pnl ${pnlCls}">${fmtMoney(r.pnl, true)}</strong>
-        `;
-      }
-      const mobSub = `诱骗 ${trapTxt}${sweetTxt !== "--" ? ` · 买点 ${sweetTxt}` : ""}`;
+    const defaultBars = bars.length > 0 ? bars : [
+      { level: "tailwind", label: "好赚", range: "1–3", duration_text: "0分钟", pct: 0, count: 0 },
+      { level: "neutral", label: "一般", range: "4–5", duration_text: "0分钟", pct: 0, count: 0 },
+      { level: "headwind", label: "偏难", range: "6–7", duration_text: "0分钟", pct: 0, count: 0 },
+      { level: "severe", label: "极难", range: "8–10", duration_text: "0分钟", pct: 0, count: 0 },
+    ];
+    const legItems = defaultBars.map((b) => {
+      const pctTxt = settled > 0 ? `<em>${Math.round(b.pct)}%</em>` : "";
       return `
-        <div class="diff-row is-round-row" data-slot-ts="${r.start_ts}" role="listitem" tabindex="0">
-          <div class="dr-col dr-col-time">
-            <span class="dr-range">${escapeHtml(r.label)}</span>
-            ${curTag}
-          </div>
-          <div class="dr-col dr-col-score">
-            <i class="dl-dot is-${r.level || "neutral"}" aria-hidden="true"></i>
-            <strong class="dr-score-val">${sc.toFixed(1)}</strong>
-            <span class="dr-score-lvl">${escapeHtml(r.level_text || "")}</span>
-            <span class="dr-mini-track" aria-hidden="true"><i class="dr-mini-fill is-${r.level || "neutral"}" style="width:${pct}%"></i></span>
-          </div>
-          <div class="dr-col dr-col-pattern">
-            <span class="dr-pattern-txt">${escapeHtml(r.pattern || "--")}</span>
-            <span class="dr-mob-sub">${escapeHtml(mobSub)}</span>
-          </div>
-          <div class="dr-col dr-col-trap is-right">${trapTxt}</div>
-          <div class="dr-col dr-col-cross is-right">${crossTxt}</div>
-          <div class="dr-col dr-col-sweet is-right">${sweetTxt}</div>
-          <div class="dr-col dr-col-strat is-right">${stratHtml}</div>
-        </div>
+        <button type="button" class="ddl-item" data-filter-level="${b.level}" title="点击筛选「${b.label}」方块">
+          <i class="dl-dot is-${b.level}"></i>
+          <span class="ddl-name">${b.label} ${b.range}</span>
+          <strong class="ddl-dur">${escapeHtml(b.duration_text)}</strong>
+          ${pctTxt}
+        </button>
       `;
     }).join("");
-    setHtmlIfChanged(grid, rowsHtml);
-  } else {
-    const rowsHtml = slots.map((s) => {
-      const sc = Number(s.score || 0);
-      const pct = Math.max(8, Math.min(100, Math.round((sc / 10) * 100)));
-      const curTag = s.is_current ? `<span class="dr-cur-tag">当前</span>` : "";
-      const c = s.counts || {};
-      const distTxt = `${c.tailwind || 0} / ${c.severe || 0} 轮`;
-      const trapTxt = s.avg_max_loser_pct !== null && s.avg_max_loser_pct !== undefined ? `${Math.round(Number(s.avg_max_loser_pct))}%` : "--";
-      const sweetTxt = s.avg_sweet_s !== null && s.avg_sweet_s !== undefined ? `${Math.round(Number(s.avg_sweet_s))}s` : "--";
-      let stratHtml = `<span class="dr-strat-flat">观望</span>`;
-      if (s.traded > 0) {
-        const pnlCls = s.pnl > 1e-4 ? "up" : s.pnl < -1e-4 ? "down" : "";
-        stratHtml = `
-          <span class="dr-strat-meta">${s.traded} 场 (${s.wins}胜${s.losses}负)</span>
-          <strong class="dr-strat-pnl ${pnlCls}">${fmtMoney(s.pnl, true)}</strong>
-        `;
-      }
-      const mobSub = `好赚 ${c.tailwind || 0} · 极难 ${c.severe || 0} / ${s.windows} 轮`;
-      return `
-        <div class="diff-row is-phase-row" data-slot-ts="${s.start_ts}" role="listitem" tabindex="0">
-          <div class="dr-col dr-col-time">
-            <span class="dr-range">${escapeHtml(s.label)}</span>
-            ${curTag}
-          </div>
-          <div class="dr-col dr-col-dur">${escapeHtml(s.duration_text || "--")}</div>
-          <div class="dr-col dr-col-score">
-            <i class="dl-dot is-${s.level || "neutral"}" aria-hidden="true"></i>
-            <strong class="dr-score-val">${sc.toFixed(1)}</strong>
-            <span class="dr-score-lvl">${escapeHtml(s.level_text || "")}</span>
-            <span class="dr-mini-track" aria-hidden="true"><i class="dr-mini-fill is-${s.level || "neutral"}" style="width:${pct}%"></i></span>
-          </div>
-          <div class="dr-col dr-col-dist is-right">
-            <span class="dr-desk-val">${distTxt}</span>
-            <span class="dr-mob-sub">${escapeHtml(mobSub)}</span>
-          </div>
-          <div class="dr-col dr-col-trap is-right">${trapTxt}</div>
-          <div class="dr-col dr-col-sweet is-right">${sweetTxt}</div>
-          <div class="dr-col dr-col-strat is-right">${stratHtml}</div>
-        </div>
-      `;
-    }).join("");
-    setHtmlIfChanged(grid, rowsHtml);
+    const metaRight = `<span class="ddl-total">已结算 ${settled} / 288 轮</span>`;
+    setHtmlIfChanged(durLegEl, `<div class="ddl-items">${legItems}</div>${metaRight}`);
   }
 
-  _syncDifficultyActiveState(panel);
+  // 2. Full-day 288 five-minute cells grouped into 24 one-hour blocks
+  //    (Desktop: 2 hour-blocks per row => 12 rows x 24 cols; Mobile: 1 hour-block per row => 24 rows x 12 cols)
+  const fullCells = cells.length === 288
+    ? cells
+    : Array.from({ length: 288 }, (_, idx) => {
+        const hS = String(Math.floor((idx * 5) / 60)).padStart(2, "0");
+        const mS = String((idx * 5) % 60).padStart(2, "0");
+        const nxt = idx + 1;
+        const tE = nxt === 288 ? "24:00" : `${String(Math.floor((nxt * 5) / 60)).padStart(2, "0")}:${String((nxt * 5) % 60).padStart(2, "0")}`;
+        return { idx, label: `${hS}:${mS}~${tE}`, score: null, level: "empty", is_current: false };
+      });
+
+  let matrixHtml = "";
+  for (let h = 0; h < 24; h++) {
+    const hLbl = `${String(h).padStart(2, "0")}:00`;
+    const isOdd = (h % 2 === 1);
+    let cellsHtml = "";
+    for (let j = 0; j < 12; j++) {
+      const idx = h * 12 + j;
+      const c = fullCells[idx];
+      const hasScore = c && c.score !== null && c.score !== undefined;
+      const lvl = hasScore ? (c.level || "neutral") : "empty";
+      const txt = hasScore ? Number(c.score).toFixed(1) : "";
+      const curCls = c?.is_current ? " is-current" : "";
+      const tip = hasScore
+        ? `${c.label} · ${Number(c.score).toFixed(1)}分 ${c.level_text || ""}${c.pattern ? ` (${c.pattern})` : ""}`
+        : `${c?.label || ""} · ${c?.is_current ? "进行中" : "无数据"}`;
+      cellsHtml += `<button type="button" class="dm-cell is-${lvl}${curCls}" data-cell-idx="${idx}" data-cell-level="${lvl}" title="${escapeHtml(tip)}" role="gridcell">${txt}</button>`;
+    }
+    matrixHtml += `
+      <div class="dm-hour-block${isOdd ? " is-odd" : ""}" role="row">
+        <span class="dm-hr-lbl">${hLbl}</span>
+        <div class="dm-hr-cells">${cellsHtml}</div>
+      </div>
+    `;
+  }
+  setHtmlIfChanged(grid, matrixHtml);
+  _syncDiffMatrixState(panel, dayPack);
 
   if (!panel.dataset.diffBound) {
     panel.dataset.diffBound = "1";
     panel.addEventListener("mouseover", (e) => {
-      const target = e.target.closest("[data-slot-ts]");
-      const nextTs = target ? Number(target.dataset.slotTs) : null;
-      if (nextTs !== _diffHoverSlotTs) {
-        _diffHoverSlotTs = nextTs;
-        _syncDifficultyActiveState(panel);
+      const cellBtn = e.target.closest("[data-cell-idx]");
+      if (!cellBtn) return;
+      const idx = Number(cellBtn.dataset.cellIdx);
+      if (idx !== _diffHoverIdx) {
+        _diffHoverIdx = idx;
+        _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
       }
     });
     panel.addEventListener("mouseleave", () => {
-      if (_diffHoverSlotTs !== null) {
-        _diffHoverSlotTs = null;
-        _syncDifficultyActiveState(panel);
+      if (_diffHoverIdx !== null) {
+        _diffHoverIdx = null;
+        _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
       }
     });
     panel.addEventListener("click", (e) => {
-      const modeBtn = e.target.closest("[data-diff-view]");
-      if (modeBtn) {
-        const nextMode = modeBtn.dataset.diffView;
-        if (nextMode && nextMode !== _diffViewMode) {
-          _diffViewMode = nextMode;
-          _diffSelectedSlotTs = null;
-          _diffHoverSlotTs = null;
+      const dayBtn = e.target.closest("[data-diff-day]");
+      if (dayBtn) {
+        const nextDay = dayBtn.dataset.diffDay;
+        if (nextDay && nextDay !== _diffDayId) {
+          _diffDayId = nextDay;
+          _diffSelectedIdx = null;
+          _diffHoverIdx = null;
+          _diffFilterLevel = null;
           if (_diffLastHist) renderMarketDifficulty24h(_diffLastHist);
         }
         return;
       }
-      const target = e.target.closest("[data-slot-ts]");
-      if (!target) return;
-      const ts = Number(target.dataset.slotTs);
-      _diffSelectedSlotTs = (_diffSelectedSlotTs === ts) ? null : ts;
-      _diffHoverSlotTs = null;
-      _syncDifficultyActiveState(panel);
-      // Clicking a bar segment smoothly scrolls the matching row into view
-      if (_diffSelectedSlotTs !== null && target.classList.contains("diff-tl-seg")) {
-        const rowEl = grid.querySelector(`.diff-row[data-slot-ts="${ts}"]`);
-        if (rowEl && typeof rowEl.scrollIntoView === "function") {
-          rowEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        }
+      const fltBtn = e.target.closest("[data-filter-level]");
+      if (fltBtn) {
+        const lvl = fltBtn.dataset.filterLevel;
+        _diffFilterLevel = (_diffFilterLevel === lvl) ? null : lvl;
+        _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
+        return;
       }
+      const cellBtn = e.target.closest("[data-cell-idx]");
+      if (!cellBtn) return;
+      const idx = Number(cellBtn.dataset.cellIdx);
+      _diffSelectedIdx = (_diffSelectedIdx === idx) ? null : idx;
+      _diffHoverIdx = null;
+      _syncDiffMatrixState(panel, _getActiveDiffDay(_diffLastHist?.market_difficulty_24h));
     });
   }
 }

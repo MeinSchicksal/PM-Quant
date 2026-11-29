@@ -306,7 +306,7 @@ _SUMMARY_AGG_CACHE = _LEDGER_AGG_STATE  # backward-compatible alias for cache cl
 _SUMMARY_AGG_LOCK = _LEDGER_AGG_LOCK
 _LEDGER_AGG_MAX_BATCHES = 2
 _LEDGER_TAIL_CHECKPOINT_BYTES = 131072
-_LEDGER_RECENT_BUF_MAX = 500
+_LEDGER_RECENT_BUF_MAX = 640
 
 _ENTRY_MODE_CACHE = OrderedDict()
 _ENTRY_MODE_LOCK = threading.Lock()
@@ -1306,248 +1306,158 @@ def _score_difficulty_rows(items: list):
 
 
 def _format_duration_zh(minutes: int) -> str:
-    m = max(5, int(minutes))
+    m = int(minutes)
+    if m <= 0:
+        return "0分钟"
     if m < 60:
         return f"{m}分钟"
     h, rem = divmod(m, 60)
     return f"{h}小时{rem}分" if rem else f"{h}小时"
 
 
-def _auto_segment_difficulty_rows(
-    items: list,
-    min_seg_windows: int = 6,
-    max_segments: int = 8,
-    merge_diff: float = 1.05,
-) -> list:
-    """Automatically merge chronological scored 5m rounds into variable-length regime phases."""
-    if not items:
-        return []
-    if len(items) <= min_seg_windows:
-        return [items]
+def _build_single_day_difficulty_grid(day_rows: list, day_start_dt: datetime.datetime, now_ts: float, tz, ledger_dir=None) -> dict:
+    """Build a strict 288-slot (5m x 288 = 24h) per-round profitability difficulty view for one calendar day."""
+    day_start_ts = day_start_dt.timestamp()
+    day_key = day_start_dt.strftime("%Y-%m-%d")
+    day_label = day_start_dt.strftime("%m/%d")
 
-    def _item_row(it) -> dict:
-        return it[0] if isinstance(it, tuple) else it
+    slot_map = {}
+    scored_items = []
+    for st_ts, r in day_rows:
+        idx = int((st_ts - day_start_ts) // 300.0)
+        if idx < 0 or idx >= 288:
+            continue
+        rd = _resolve_round_difficulty(r, ledger_dir=ledger_dir)
+        if rd is None or rd.get("score") is None:
+            continue
+        slot_map[idx] = (r, rd, st_ts)
 
-    def _row_start(it) -> float:
-        r = _item_row(it)
-        st = _num(r.get("start"))
-        if st <= 0:
-            slug_s = str(r.get("slug") or "")
-            if slug_s.rsplit("-", 1)[-1].isdigit():
-                st = float(slug_s.rsplit("-", 1)[-1])
-        return st
+    for idx in sorted(slot_map.keys()):
+        r, rd, _ = slot_map[idx]
+        scored_items.append((r, rd))
 
-    def _row_end(it) -> float:
-        r = _item_row(it)
-        en = _num(r.get("end"))
-        if en > 0:
-            return en
-        st = _row_start(it)
-        return st + 300.0 if st > 0 else 0.0
+    overall = _score_difficulty_rows(scored_items)
 
-    def _seg_gap(a: list, b: list) -> float:
-        return _row_start(b[0]) - _row_end(a[-1])
+    cells = []
+    for idx in range(288):
+        slot_st = day_start_ts + idx * 300.0
+        slot_en = slot_st + 300.0
+        h_s, m_s = divmod(idx * 5, 60)
+        h_e, m_e = divmod((idx + 1) * 5, 60)
+        t_s = f"{h_s:02d}:{m_s:02d}"
+        t_e = "24:00" if idx == 287 else f"{h_e:02d}:{m_e:02d}"
+        is_cur = (slot_st <= now_ts < slot_en)
 
-    # 1. Split across >25m outage/idle gaps
-    runs = []
-    cur = [items[0]]
-    for it in items[1:]:
-        if _row_start(it) - _row_end(cur[-1]) > 1500.0:
-            runs.append(cur)
-            cur = [it]
+        if idx in slot_map:
+            r, rd, _ = slot_map[idx]
+            sc = round(float(rd["score"]), 1)
+            lvl = rd.get("level") or classify_difficulty_score(sc)[0]
+            lvl_txt = rd.get("level_text") or classify_difficulty_score(sc)[1]
+            fills_c = int(_num(r.get("fills_count")))
+            pnl = _num(r.get("net_pnl"))
+            is_traded = bool(r.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
+            cells.append({
+                "idx": idx,
+                "start_ts": int(slot_st),
+                "label": f"{t_s}~{t_e}",
+                "score": sc,
+                "level": lvl,
+                "level_text": lvl_txt,
+                "pattern": rd.get("pattern") or "",
+                "max_loser_pct": rd.get("max_loser_pct"),
+                "crosses": rd.get("crosses"),
+                "sweet_s": rd.get("sweet_s"),
+                "traded": is_traded,
+                "pnl": round(pnl, 4) if is_traded else 0.0,
+                "is_current": is_cur,
+            })
         else:
-            cur.append(it)
-    runs.append(cur)
+            cells.append({
+                "idx": idx,
+                "start_ts": int(slot_st),
+                "label": f"{t_s}~{t_e}",
+                "score": None,
+                "level": "empty",
+                "is_current": is_cur,
+            })
 
-    # 2. Seed each contiguous run with atomic ~30m chunks
-    segs = []
-    for run in runs:
-        if len(run) <= min_seg_windows:
-            segs.append(run)
-            continue
-        i = 0
-        while i < len(run):
-            rem = len(run) - i
-            if rem < int(min_seg_windows * 1.5):
-                segs.append(run[i:])
-                break
-            segs.append(run[i:i + min_seg_windows])
-            i += min_seg_windows
+    # Whole-day duration summary by color/level (how long each color lasted across the day)
+    counts = (overall or {}).get("counts") or {"tailwind": 0, "neutral": 0, "headwind": 0, "severe": 0}
+    total_settled = sum(counts.values())
+    level_meta = [
+        ("tailwind", "好赚", "1–3"),
+        ("neutral", "一般", "4–5"),
+        ("headwind", "偏难", "6–7"),
+        ("severe", "极难", "8–10"),
+    ]
+    duration_bars = []
+    for lvl_k, lbl_zh, rng_txt in level_meta:
+        cnt = int(counts.get(lvl_k, 0))
+        mins = cnt * 5
+        pct = round((cnt / total_settled) * 100.0, 1) if total_settled > 0 else 0.0
+        duration_bars.append({
+            "level": lvl_k,
+            "label": lbl_zh,
+            "range": rng_txt,
+            "count": cnt,
+            "minutes": mins,
+            "duration_text": _format_duration_zh(mins),
+            "pct": pct,
+        })
 
-    # 3. Bottom-up merge of most similar adjacent contiguous chunks
-    while len(segs) > 1:
-        scores = [_score_difficulty_rows(s) for s in segs]
-        best_idx = None
-        best_cost = 1e9
-        for i in range(len(segs) - 1):
-            if _seg_gap(segs[i], segs[i + 1]) > 1500.0:
-                continue
-            s1, s2 = scores[i], scores[i + 1]
-            if not s1 or not s2:
-                continue
-            diff = abs(s1["score"] - s2["score"])
-            same_lvl = (s1["level"] == s2["level"])
-            cost = diff - (0.30 if same_lvl else 0.0)
-            if cost < best_cost:
-                best_cost = cost
-                best_idx = i
-        if best_idx is None:
-            break
-        s1, s2 = scores[best_idx], scores[best_idx + 1]
-        raw_diff = abs(s1["score"] - s2["score"])
-        same_lvl = (s1["level"] == s2["level"])
-        if len(segs) <= max_segments and not same_lvl and raw_diff >= merge_diff:
-            break
-        if len(segs) <= max_segments and same_lvl and raw_diff >= 1.6:
-            break
-        segs[best_idx] = segs[best_idx] + segs[best_idx + 1]
-        del segs[best_idx + 1]
-
-    # 4. Local boundary refinement (+-1..4 rounds) to snap split points onto true transitions
-    for i in range(len(segs) - 1):
-        if _seg_gap(segs[i], segs[i + 1]) > 1500.0:
-            continue
-        combined = segs[i] + segs[i + 1]
-        orig_split = len(segs[i])
-        sc_a = _score_difficulty_rows(segs[i])
-        sc_b = _score_difficulty_rows(segs[i + 1])
-        if not sc_a or not sc_b:
-            continue
-        best_split = orig_split
-        best_contrast = abs(sc_a["score"] - sc_b["score"])
-        lo = max(min_seg_windows, orig_split - 4)
-        hi = min(len(combined) - min_seg_windows, orig_split + 4)
-        for sp in range(lo, hi + 1):
-            sa = _score_difficulty_rows(combined[:sp])
-            sb = _score_difficulty_rows(combined[sp:])
-            if sa and sb:
-                c_val = abs(sa["score"] - sb["score"])
-                if c_val > best_contrast + 0.05:
-                    best_contrast = c_val
-                    best_split = sp
-        segs[i] = combined[:best_split]
-        segs[i + 1] = combined[best_split:]
-
-    return segs
+    return {
+        "day_key": day_key,
+        "day_label": day_label,
+        "day_start_ts": int(day_start_ts),
+        "total_slots": 288,
+        "settled_slots": total_settled,
+        "settled_duration_text": _format_duration_zh(total_settled * 5),
+        "overall": overall,
+        "duration_bars": duration_bars,
+        "cells": cells,
+    }
 
 
 def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz, ledger_dir=None) -> dict:
-    """Score every 5m round independently by profitability difficulty, then aggregate."""
-    earliest_ts = float(anchor_ts) - 86400.0
-    latest_ts = float(anchor_ts) + 300.0
+    """Build whole-day 288-cell (5m each) per-round profitability difficulty matrix & duration bar."""
+    anchor_dt = datetime.datetime.fromtimestamp(float(anchor_ts), tz)
+    today_start = anchor_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    yest_start = today_start - datetime.timedelta(days=1)
+    today_start_ts = today_start.timestamp()
+    yest_start_ts = yest_start.timestamp()
+    tomorrow_start_ts = (today_start + datetime.timedelta(days=1)).timestamp()
 
-    all_24h_rows = []
+    today_rows = []
+    yest_rows = []
     for r in (recent_rows or []):
         st_ts = _num(r.get("start"))
         if st_ts <= 0:
             slug_s = str(r.get("slug") or "")
             if slug_s.rsplit("-", 1)[-1].isdigit():
                 st_ts = float(slug_s.rsplit("-", 1)[-1])
-        if st_ts < earliest_ts or st_ts >= latest_ts:
-            continue
-        all_24h_rows.append((st_ts, r))
+        if today_start_ts <= st_ts < tomorrow_start_ts:
+            today_rows.append((st_ts, r))
+        elif yest_start_ts <= st_ts < today_start_ts:
+            yest_rows.append((st_ts, r))
 
-    all_24h_rows.sort(key=lambda x: x[0])
+    today_rows.sort(key=lambda x: x[0])
+    yest_rows.sort(key=lambda x: x[0])
 
-    scored_items = []
-    rounds_out = []
-    for st_ts, r in all_24h_rows:
-        rd = _resolve_round_difficulty(r, ledger_dir=ledger_dir)
-        if rd is None or rd.get("score") is None:
-            continue
-        scored_items.append((r, rd))
-        en_ts = _num(r.get("end")) or (st_ts + 300.0)
-        dt_s = datetime.datetime.fromtimestamp(st_ts, tz)
-        dt_e = datetime.datetime.fromtimestamp(en_ts, tz)
-        t_s = dt_s.strftime("%H:%M")
-        t_e = dt_e.strftime("%H:%M")
-        fills_c = int(_num(r.get("fills_count")))
-        pnl = _num(r.get("net_pnl"))
-        is_traded = bool(r.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
-        rounds_out.append({
-            "slug": str(r.get("slug") or ""),
-            "start_ts": int(st_ts),
-            "end_ts": int(en_ts),
-            "label": f"{t_s}~{t_e}",
-            "start_label": t_s,
-            "end_label": t_e,
-            "full_range": f"{dt_s.strftime('%m/%d')} {t_s}~{t_e}",
-            "winner": str(r.get("winner") or ""),
-            "score": round(float(rd["score"]), 1),
-            "level": rd.get("level") or classify_difficulty_score(float(rd["score"]))[0],
-            "level_text": rd.get("level_text") or classify_difficulty_score(float(rd["score"]))[1],
-            "pattern": rd.get("pattern") or "",
-            "max_loser_pct": rd.get("max_loser_pct"),
-            "crosses": rd.get("crosses"),
-            "sweet_s": rd.get("sweet_s"),
-            "tv": rd.get("tv"),
-            "source": rd.get("source") or "curve",
-            "traded": is_traded,
-            "result": str(r.get("result") or ("win" if pnl > 1e-4 else ("loss" if pnl < -1e-4 else "flat"))),
-            "pnl": round(pnl, 4) if is_traded else 0.0,
-        })
+    today_pack = _build_single_day_difficulty_grid(today_rows, today_start, float(anchor_ts), tz, ledger_dir=ledger_dir)
+    days = [{"id": "today", "title": f"今日 ({today_pack['day_label']})", **today_pack}]
 
-    overall = _score_difficulty_rows(scored_items)
-    segs = _auto_segment_difficulty_rows(scored_items)
-
-    total_win = max(1, sum(len(s) for s in segs))
-    slots = []
-    for idx, seg in enumerate(segs):
-        scored = _score_difficulty_rows(seg)
-        if not scored:
-            continue
-        r0 = seg[0][0]
-        r1 = seg[-1][0]
-        st_ts = _num(r0.get("start"))
-        if st_ts <= 0:
-            slug_s = str(r0.get("slug") or "")
-            st_ts = float(slug_s.rsplit("-", 1)[-1]) if slug_s.rsplit("-", 1)[-1].isdigit() else 0.0
-        en_ts = _num(r1.get("end")) or (
-            (_num(r1.get("start")) + 300.0) if _num(r1.get("start")) > 0 else (st_ts + len(seg) * 300.0)
-        )
-        dt_s = datetime.datetime.fromtimestamp(st_ts, tz)
-        dt_e = datetime.datetime.fromtimestamp(en_ts, tz)
-        t_s = dt_s.strftime("%H:%M")
-        t_e = dt_e.strftime("%H:%M")
-        same_day = dt_s.strftime("%m/%d") == dt_e.strftime("%m/%d")
-        full_range = (
-            f"{dt_s.strftime('%m/%d')} {t_s} ~ {t_e}"
-            if same_day
-            else f"{dt_s.strftime('%m/%d')} {t_s} ~ {dt_e.strftime('%m/%d')} {t_e}"
-        )
-        dur_min = max(5, len(seg) * 5)
-        slots.append({
-            "start_ts": int(st_ts),
-            "end_ts": int(en_ts),
-            "label": f"{t_s}~{t_e}",
-            "start_label": t_s,
-            "end_label": t_e,
-            "full_range": full_range,
-            "duration_min": dur_min,
-            "duration_text": _format_duration_zh(dur_min),
-            "width_pct": round(len(seg) / total_win * 100.0, 2),
-            "is_current": idx == len(segs) - 1,
-            "windows": scored["windows"],
-            "score": scored["score"],
-            "level": scored["level"],
-            "level_text": scored["level_text"],
-            "counts": scored["counts"],
-            "hard_pct": scored["hard_pct"],
-            "avg_max_loser_pct": scored["avg_max_loser_pct"],
-            "avg_sweet_s": scored["avg_sweet_s"],
-            "avg_crosses": scored["avg_crosses"],
-            "traded": scored["traded"],
-            "wins": scored["wins"],
-            "losses": scored["losses"],
-            "pnl": scored["pnl"],
-        })
+    if yest_rows:
+        yest_pack = _build_single_day_difficulty_grid(yest_rows, yest_start, float(anchor_ts), tz, ledger_dir=ledger_dir)
+        days.append({"id": "yesterday", "title": f"昨日 ({yest_pack['day_label']})", **yest_pack})
 
     return {
         "anchor_ts": round(anchor_ts, 1),
-        "mode": "per_round_profit",
-        "overall": overall,
-        "rounds": rounds_out,
-        "slots": slots,
+        "mode": "day_grid_288",
+        "day_key": today_pack["day_key"],
+        "overall": today_pack["overall"],
+        "duration_bars": today_pack["duration_bars"],
+        "cells": today_pack["cells"],
+        "days": days,
     }
 
 
