@@ -139,15 +139,16 @@ def _compute_ioc_buy_limit(
     held_basis: float = 0.0,
     min_sweep_px: Optional[float] = None,
     vol_bps: Optional[float] = None,
+    max_cost_per_share: Optional[float] = None,
 ) -> Optional[float]:
     """Compute exact pre-submission IOC buy limit price (1c tick).
 
     Guarantees that any fill at or below this limit still clears the required
-    post-fee net edge (and optional pair-cost cap) natively on the venue CLOB,
-    while rejecting multi-level sweeps whose worst price violates `max_cap_px`
-    or leaves no positive-edge limit tick.
+    post-fee net edge (plus optional pair-cost and per-share budget/breakeven caps)
+    natively on the venue CLOB, while rejecting multi-level sweeps whose worst
+    price violates `max_cap_px` or leaves no positive-edge limit tick.
     """
-    ioc_slip = max(0.0, float(params.get("TAKER_IOC_SLIPPAGE_TICKS", 0.02)))
+    ioc_slip = max(0.0, float(params.get("TAKER_IOC_SLIPPAGE_TICKS", 0.04)))
     if min_sweep_px is not None and float(min_sweep_px) > max_cap_px + 1e-6:
         return None
     floor_px = max(sig_px, float(min_sweep_px or 0.0))
@@ -160,6 +161,8 @@ def _compute_ioc_buy_limit(
         f_p = taker_fee_per_share(p, fee_rate)
         if max_pair_cost is not None and (held_basis + p + f_p > max_pair_cost + 1e-6):
             continue
+        if max_cost_per_share is not None and (p + f_p > max_cost_per_share + 1e-6):
+            continue
         req = (
             required_entry_edge(p, tau_s, base_edge, params, p_side=p_side, vol_bps=vol_bps)
             if use_dynamic_edge
@@ -168,9 +171,21 @@ def _compute_ioc_buy_limit(
         if (p_side - (p + f_p)) >= req - 1e-6:
             return p
     # Fallback only if rounding floor_tick itself still yields strictly positive post-fee edge
-    # (never emit a negative-EV limit price above fair value).
+    # (never emit a negative-EV limit price above fair value; allows already-VWAP-verified multi-level
+    # sweeps at floor_tick with zero extra slippage, while blocking extra slippage above max_cost_per_share).
     f_fl = taker_fee_per_share(floor_tick, fee_rate)
     if max_pair_cost is not None and (held_basis + floor_tick + f_fl > max_pair_cost + 1e-6):
+        return None
+    is_verified_multilevel_floor = (
+        min_sweep_px is not None
+        and float(min_sweep_px) > sig_px + 1e-6
+        and abs(floor_tick - min(0.99, max_cap_px, math.ceil(float(min_sweep_px) * 100.0 - 1e-9) / 100.0)) <= 1e-6
+    )
+    if (
+        max_cost_per_share is not None
+        and not is_verified_multilevel_floor
+        and (floor_tick + f_fl > max_cost_per_share + 1e-6)
+    ):
         return None
     if (p_side - (floor_tick + f_fl)) > 1e-6:
         return round(floor_tick, 2)
@@ -570,10 +585,12 @@ def _plan_inventory_management(
                         and available_cap + 1e-9 >= need_cash
                         and committed + need_cash <= window_budget + 1e-9
                     ):
+                        pyr_rem_cash = max(0.0, min(available_cap, window_budget - committed))
                         ioc_lim = _compute_ioc_buy_limit(
                             eff_ask, p_fair_held, p_tk_edge, tau_s, fee_rate, params,
                             p_max_px, use_dynamic_edge=use_dyn_pyr_edge, min_sweep_px=vis_worst,
                             vol_bps=live_vol,
+                            max_cost_per_share=(pyr_rem_cash / lot_size) if lot_size > 1e-6 else None,
                         )
                         if ioc_lim is not None:
                             return Decision(
@@ -703,6 +720,20 @@ def _plan_inventory_management(
                             and available_cap + 1e-9 >= need_cash
                             and committed + need_cash <= eff_flip_budget + 1e-9
                         ):
+                            flip_rem_cash = max(0.0, min(available_cap, eff_flip_budget - committed))
+                            flip_cost_cap = (flip_rem_cash / flip_sz) if flip_sz > 1e-6 else None
+                            if (
+                                bool(params.get("FLIP_PAYOFF_SIZING", False))
+                                and bool(params.get("FLIP_REQUIRE_BREAKEVEN", True))
+                                and flip_sz > 1e-6
+                            ):
+                                base_flip_cost = max(float(held_leg_cost), float(committed))
+                                be_cost_cap = (float(opp_shares) + float(flip_sz) - base_flip_cost) / float(flip_sz)
+                                flip_cost_cap = (
+                                    min(flip_cost_cap, be_cost_cap)
+                                    if flip_cost_cap is not None
+                                    else be_cost_cap
+                                )
                             ioc_lim = _compute_ioc_buy_limit(
                                 eff_ask, p_opp, f_tk_edge, tau_s, fee_rate, params,
                                 f_max_px, use_dynamic_edge=flip_use_dyn_edge,
@@ -710,6 +741,7 @@ def _plan_inventory_management(
                                 held_basis=held_basis,
                                 min_sweep_px=vis_worst,
                                 vol_bps=live_vol,
+                                max_cost_per_share=flip_cost_cap,
                             )
                             if ioc_lim is not None:
                                 return Decision(
@@ -1141,10 +1173,12 @@ def plan_decision(
                         budget_blocked_msg = f"v3.3: 单窗成本包络已用 ${committed:.2f}/${window_budget:.2f}，拒绝继续开仓"
                     else:
                         if best_taker is None or taker_edge > best_taker[0]:
+                            ent_rem_cash = max(0.0, min(available_cap, window_budget - committed))
                             ioc_lim = _compute_ioc_buy_limit(
                                 eff_ask, p_side, side_min_taker_edge, tau_s, fee_rate, params, side_max_px,
                                 use_dynamic_edge=side_use_dyn_edge,
                                 min_sweep_px=vis_worst, vol_bps=live_vol,
+                                max_cost_per_share=(ent_rem_cash / size) if size > 1e-6 else None,
                             )
                             if ioc_lim is not None:
                                 best_taker = (taker_edge, side, eff_ask, fee, ioc_lim)

@@ -271,6 +271,7 @@ class PaperRunner:
         self._ext_div_since_dn = None
         self._chop_crossings = 0
         self._chop_last_sign = 0
+        self._chop_frame = None
         self._last_basis_poly_px = None
         self._last_basis_poly_t = 0.0
         self._last_hist_t = 0.0
@@ -419,6 +420,7 @@ class PaperRunner:
         self._ext_div_last_seen_dn = None
         self._chop_crossings = 0
         self._chop_last_sign = 0
+        self._chop_frame = None
         self.entries_count = 0
         self.flips_count = 0
         self.last_flip_side = None
@@ -478,6 +480,35 @@ class PaperRunner:
                 self._chop_crossings = int(getattr(self, "_chop_crossings", 0)) + 1
             self._chop_last_sign = sign
         return int(getattr(self, "_chop_crossings", 0))
+
+    def _recompute_live_chop_crossings(self, use_strike_frame: bool) -> int:
+        """Rebuild live chop crossings cleanly in one consistent coordinate frame.
+
+        Eliminates phantom crossings when `open_price` updates from provisional to official
+        Chainlink strike or when `basis_ready` transitions from False to True mid-window.
+        """
+        self._chop_crossings = 0
+        self._chop_last_sign = 0
+        open_px = float(getattr(self, "open_price", 0.0) or 0.0)
+        basis = getattr(self, "_basis_ema", None)
+        can_strike = bool(use_strike_frame and basis is not None and math.isfinite(float(basis)) and open_px > 0.0)
+        self._chop_frame = "strike" if can_strike else "spot"
+        for pt in (getattr(self, "price_history", None) or []):
+            if not isinstance(pt, dict):
+                continue
+            try:
+                if can_strike:
+                    sp_px = float(pt.get("price") or pt.get("spot_price") or 0.0)
+                    if not (math.isfinite(sp_px) and sp_px > 0.0):
+                        continue
+                    rb = (((sp_px - float(basis)) - open_px) / open_px) * 10000.0
+                else:
+                    rb = float(pt.get("return_bps", 0.0) or 0.0)
+                if math.isfinite(rb):
+                    self._update_live_chop_crossings(rb)
+            except (TypeError, ValueError):
+                continue
+        return int(self._chop_crossings)
 
     @staticmethod
     def _compact_price_history(hist: list, max_points: int = 1500) -> list:
@@ -638,19 +669,6 @@ class PaperRunner:
                     continue
             if buf:
                 self._spot_buf = buf
-            for pt in self.price_history:
-                try:
-                    rb = float(pt.get("return_bps", 0.0) or 0.0)
-                    if math.isfinite(rb):
-                        self._update_live_chop_crossings(rb)
-                except (TypeError, ValueError):
-                    continue
-        try:
-            saved_chop = int(raw.get("chop_crossings", 0) or 0)
-            if saved_chop > self._chop_crossings:
-                self._chop_crossings = saved_chop
-        except (TypeError, ValueError):
-            pass
 
         try:
             saved_basis = raw.get("basis_ema")
@@ -687,6 +705,21 @@ class PaperRunner:
                 except (TypeError, ValueError):
                     pass
                 self._basis_recover_since = None
+        except (TypeError, ValueError):
+            pass
+
+        # Rebuild live chop crossings AFTER restoring basis_ema so the coordinate frame matches step()
+        use_strike_resume = (
+            not getattr(self, "poly_open_is_provisional", False)
+            and self._basis_ema is not None
+            and float(getattr(self, "open_price", 0.0) or 0.0) > 0.0
+        )
+        if self.price_history:
+            self._recompute_live_chop_crossings(use_strike_frame=use_strike_resume)
+        try:
+            saved_chop = int(raw.get("chop_crossings", 0) or 0)
+            if saved_chop > self._chop_crossings:
+                self._chop_crossings = saved_chop
         except (TypeError, ValueError):
             pass
 
@@ -807,6 +840,8 @@ class PaperRunner:
             for pt in self.price_history:
                 if pt.get("poly_price"):
                     pt["poly_return_bps"] = round(((pt["poly_price"] - poly_open) / poly_open) * 10000.0, 2)
+        if self._basis_ema is not None:
+            self._recompute_live_chop_crossings(use_strike_frame=True)
 
     def _record_fill(
         self,
@@ -1351,7 +1386,18 @@ class PaperRunner:
         bin_bps = ((bin_px - bin_open) / bin_open) * 10000.0 if (bin_open > 0 and bin_px > 0) else 0.0
         poly_bps = ((poly_px - open_px) / open_px) * 10000.0 if (poly_px and open_px > 0) else 0.0
         if not spot_stale and bin_px > 0:
-            if basis_ready and self._basis_ema is not None and open_px > 0:
+            use_strike_chop = (
+                (not getattr(self, "poly_open_is_provisional", False))
+                and basis_ready
+                and self._basis_ema is not None
+                and open_px > 0
+            )
+            target_chop_frame = "strike" if use_strike_chop else "spot"
+            if getattr(self, "_chop_frame", None) is None:
+                self._chop_frame = target_chop_frame
+            elif self._chop_frame != target_chop_frame:
+                self._recompute_live_chop_crossings(use_strike_frame=use_strike_chop)
+            if use_strike_chop:
                 chop_ret_bps = (((bin_px - float(self._basis_ema)) - open_px) / open_px) * 10000.0
             else:
                 chop_ret_bps = bin_bps
@@ -1833,7 +1879,7 @@ class PaperRunner:
             reject_reason = None
             fill_ts = now
             fee_r = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
-            ioc_slip = max(0.0, float(config.PARAMS.get("TAKER_IOC_SLIPPAGE_TICKS", 0.02)))
+            ioc_slip = max(0.0, float(config.PARAMS.get("TAKER_IOC_SLIPPAGE_TICKS", 0.04)))
 
             # Compute exact pre-submission IOC limit price BEFORE wire transit.
             # On a real exchange, upward slippage / pair-cost caps are enforced natively
@@ -1872,16 +1918,16 @@ class PaperRunner:
                     held_pos_flip = self.pos_down if action.side == "Up" else self.pos_up
                     held_basis_flip = held_pos_flip.avg_price
                     max_flip_pair = float(config.PARAMS.get("FLIP_MAX_PAIR_COST", 2.00))
-                    req_edge = float(config.PARAMS.get("FLIP_MIN_TAKER_EDGE", 0.038))
+                    req_edge = float(config.PARAMS.get("FLIP_MIN_TAKER_EDGE", 0.035))
                 elif is_pyramid_order:
                     held_basis_flip = 0.0
                     max_flip_pair = 2.0
-                    req_edge = float(config.PARAMS.get("PYRAMID_MIN_TAKER_EDGE", 0.040))
+                    req_edge = float(config.PARAMS.get("PYRAMID_MIN_TAKER_EDGE", 0.035))
                 else:
                     held_basis_flip = 0.0
                     max_flip_pair = 2.0
                     base_tk = float(config.PARAMS.get("MIN_TAKER_EDGE", 0.035))
-                    req_edge = required_entry_edge(sig_px, tau, base_tk, config.PARAMS, vol_bps=vol_bps)
+                    req_edge = required_entry_edge(sig_px, tau, base_tk, eval_params, vol_bps=vol_bps)
 
                 if action.utility is None:
                     return raw_cap
@@ -1900,7 +1946,7 @@ class PaperRunner:
                         if (is_flip_order or is_pyramid_order)
                         else required_entry_edge(
                             p, tau, float(config.PARAMS.get("MIN_TAKER_EDGE", 0.035)),
-                            config.PARAMS, p_side=p_est, vol_bps=vol_bps,
+                            eval_params, p_side=p_est, vol_bps=vol_bps,
                         )
                     )
                     if (p_est - (p + f_p)) >= req_p - 1e-6:

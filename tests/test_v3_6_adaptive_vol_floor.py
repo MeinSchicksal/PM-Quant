@@ -213,6 +213,65 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_v36_flip_ioc_limit_respects_breakeven_under_4c_slippage(self):
+        from core.execution import taker_fee_per_share
+
+        # Held 5 sh Up @ $0.50 (cash=$2.50). Opposite Down ask=$0.56 with huge P*(Down)=0.82.
+        # _compute_flip_shares picks q=6 sh (6 >= 2.50 + 6*(0.56+fee) = 5.963).
+        # Even though TAKER_IOC_SLIPPAGE_TICKS=+0.04 and edge is massive, IOC limit_price MUST NOT
+        # rise to $0.60 where 2.50 + 6*(0.60+fee) = $6.20 > $6.00 breaks settlement breakeven!
+        pos_up = Position(shares=5.0, cash=2.50)
+        pos_dn = Position(0.0, 0.0)
+        b_up = _book(0.43, 0.45, t=1800020200.0)
+        b_dn = _book(0.54, 0.56, t=1800020200.0)
+        spot_ok = SpotState(timestamp=1800020200.0, price=64920.0, open_price=65000.0, realized_vol_bps=14.0)
+        p = dict(
+            config.PARAMS,
+            COMMITTED_WINDOW_COST=2.50,
+            HELD_LEG_COST=2.50,
+            SECONDS_SINCE_LAST_ENTRY=20.0,
+        )
+        dec = plan_decision(pos_up, pos_dn, b_up, b_dn, spot_ok, tau_s=100.0, params=p, p_fair=0.18, entries_count=1)
+        self.assertEqual(dec.action, "taker_buy")
+        self.assertEqual(dec.intent, "reversal_flip")
+        self.assertIsNotNone(dec.limit_price)
+        worst_fee = taker_fee_per_share(dec.limit_price, config.PARAMS["TAKER_FEE_RATE"])
+        worst_total_cost = 2.50 + dec.size * (dec.limit_price + worst_fee)
+        self.assertLessEqual(
+            worst_total_cost,
+            dec.size + 1e-4,
+            f"Flip IOC limit {dec.limit_price} breaks breakeven: total cost {worst_total_cost:.4f} > payout {dec.size:.1f}",
+        )
+
+    def test_v36_chop_recomputes_cleanly_on_official_strike_update(self):
+        tmp = Path(tempfile.mkdtemp(prefix="pm_v36_strike_chop_"))
+        try:
+            runner = PaperRunner(ledger_dir=tmp)
+            # Start with provisional strike = 65000, spot drifts monotonically UP (+20, +25, +30)
+            runner.start_window("btc-updown-5m-1800030000", 1800030000.0, 1800030300.0, 65000.0, binance_open_px=65000.0, poly_open_provisional=True)
+            runner._basis_ema = 0.0
+            runner._basis_updated_t = 1800030000.0
+            runner._basis_sample_count = 15
+            runner.price_history = [
+                {"t": 1800030000.0, "price": 65000.0, "return_bps": 0.0},
+                {"t": 1800030005.0, "price": 65020.0, "return_bps": 3.08},
+                {"t": 1800030010.0, "price": 65025.0, "return_bps": 3.85},
+            ]
+            runner._recompute_live_chop_crossings(use_strike_frame=False)
+            self.assertEqual(runner._chop_crossings, 0)
+            self.assertEqual(runner._chop_last_sign, 1)
+
+            # Official Chainlink strike arrives higher at 65060: in the true strike frame,
+            # ALL historical spot ticks (65000, 65020, 65025) were strictly below 65060 -> 0 crossings!
+            # Without clean recompute, next tick at 65030 would falsely flip +1 -> -1 and record a phantom crossing.
+            runner.update_open_price(65060.0)
+            self.assertEqual(runner._chop_crossings, 0)
+            self.assertEqual(runner._chop_last_sign, -1)
+            runner._update_live_chop_crossings(((65030.0 - 65060.0) / 65060.0) * 10000.0)
+            self.assertEqual(runner._chop_crossings, 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
