@@ -1,4 +1,4 @@
-"""PM-Quant Configuration & Single Source of Truth (v3.5).
+"""PM-Quant Configuration & Single Source of Truth (v3.6).
 
 All model parameters, version identity, and filesystem layout are derived here.
 No version logic or branching should exist in downstream modules.
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 # Semantic Version Identity (v<Major>.<Minor>)
-VERSION = "v3.5"
+VERSION = "v3.6"
 BATCH_ID = VERSION
 
 # Root Directory
@@ -147,7 +147,16 @@ PARAMS = {
     "BASIS_MAX_AGE_S": 120.0,         # Expire spot-Chainlink basis EMA if TWAP silent > 120s
     # 现货 WebSocket 数据源: 固定默认 coinbase (BTC/USD，服务器延迟最低且权威)；支持 PM_SPOT_WS_PROVIDER 环境变量覆盖
     "SPOT_WS_PROVIDER": os.environ.get("PM_SPOT_WS_PROVIDER", "coinbase").strip().lower() or "coinbase",
-    "MIN_MODEL_VOL_BPS": 14.0,        # Calibrated empirical 5-min BTC std floor (~14 bps); prevents Phi(d) saturation
+    "MIN_MODEL_VOL_BPS": 14.0,        # 高波/冷启动默认 5 分钟 BTC 波动率下限 (~14 bps); prevents Phi(d) saturation
+    # v3.6 Slow Adaptive Volatility Floor (Fast-Attack, Slow-Decay Envelope):
+    # - 向上零延迟：盘中实时波动飙升立刻走 realized_vol_bps (max(live_vol, eff_floor))
+    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 11.0 bps
+    #   释放周末/缩量低波市被过度压扁的 P* 错价机会，同时在平日欧美盘高波下自动锁回 14.0 bps 防抢跑
+    "ENABLE_ADAPTIVE_VOL_FLOOR": True,
+    "ADAPTIVE_VOL_FLOOR_MIN_BPS": 11.0,
+    "ADAPTIVE_VOL_FLOOR_WINDOW": 12,
+    "ADAPTIVE_VOL_FLOOR_MIN_WINDOWS": 6,
+    "ADAPTIVE_VOL_FLOOR_MULT": 1.15,
 
     # 5. Lifecycle & Account-Level Watchdog Boundaries (纸面验证阶段关闭熔断，完整暴露策略原生下限)
     "ENABLE_CIRCUIT_BREAKER": False,
@@ -237,6 +246,16 @@ def validate_params(params=None):
         )
     if float(p.get("MIN_MODEL_VOL_BPS", 14.0)) <= 0.0:
         errors.append("MIN_MODEL_VOL_BPS must be positive")
+    af_min = float(p.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 11.0))
+    af_base = float(p.get("MIN_MODEL_VOL_BPS", 14.0))
+    if af_min <= 0.0 or af_min > af_base + 1e-9:
+        errors.append(f"ADAPTIVE_VOL_FLOOR_MIN_BPS={af_min} must lie in (0, MIN_MODEL_VOL_BPS={af_base}]")
+    af_win = int(p.get("ADAPTIVE_VOL_FLOOR_WINDOW", 12))
+    af_min_win = int(p.get("ADAPTIVE_VOL_FLOOR_MIN_WINDOWS", 6))
+    if af_min_win < 1 or af_win < af_min_win:
+        errors.append(f"ADAPTIVE_VOL_FLOOR_WINDOW={af_win} must be >= ADAPTIVE_VOL_FLOOR_MIN_WINDOWS={af_min_win} >= 1")
+    if float(p.get("ADAPTIVE_VOL_FLOOR_MULT", 1.15)) < 1.0 - 1e-9:
+        errors.append("ADAPTIVE_VOL_FLOOR_MULT must be >= 1.0")
     if float(p.get("VOL_EDGE_PIVOT_BPS", 25.0)) < 0.0:
         errors.append("VOL_EDGE_PIVOT_BPS must be non-negative")
     if float(p.get("MAX_PLAUSIBLE_EDGE", 0.0) or 0.0) < 0.0:

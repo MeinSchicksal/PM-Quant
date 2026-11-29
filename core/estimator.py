@@ -248,6 +248,45 @@ def calculate_dual_horizon_vol(
     return round(max(fast, slow), 2)
 
 
+def compute_adaptive_vol_floor(
+    recent_window_moves_bps: List[float],
+    base_floor_bps: float = 14.0,
+    min_floor_bps: float = 11.0,
+    mult: float = 1.15,
+    min_windows: int = 6,
+    enabled: bool = True,
+) -> float:
+    """Compute slow adaptive volatility floor (fast-attack, slow-decay envelope).
+
+    Uses the RMS of recent completed 5-minute window returns (in bps) with a
+    fat-tail safety multiplier `mult` (default 1.15), clamped to
+    `[min_floor_bps, base_floor_bps]`.
+
+    - Cold start (< `min_windows` recent completed windows) or disabled:
+      strictly returns `base_floor_bps` (14.0 bps).
+    - Calm sustained low-vol sessions (e.g. weekend RMS ~9 bps): smoothly eases
+      down to `min_floor_bps` (11.0 bps) so calm-market P* is not artificially
+      flattened.
+    - Active/volatile weekday sessions (RMS >= 12.2 bps): automatically locks
+      back at `base_floor_bps` (14.0 bps), preserving full jump protection.
+    """
+    hi = max(1.0, float(base_floor_bps))
+    if not enabled:
+        return round(hi, 2)
+    lo = max(1.0, min(hi, float(min_floor_bps)))
+    req_n = max(1, int(min_windows))
+    valid = [
+        min(300.0, abs(float(x)))
+        for x in (recent_window_moves_bps or [])
+        if x is not None and math.isfinite(float(x))
+    ]
+    if len(valid) < req_n:
+        return round(hi, 2)
+    rms_bps = math.sqrt(sum(x * x for x in valid) / len(valid))
+    eff = rms_bps * max(1.0, float(mult))
+    return round(max(lo, min(hi, eff)), 2)
+
+
 def calculate_adaptive_spread_params(
     vol_bps: float,
     base_edge: float = 0.025,

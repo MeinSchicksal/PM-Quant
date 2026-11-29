@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 import config
 from core.types import Position, OrderBook, SpotState, Order, Decision
 from core.policy import plan_decision, determine_objective_side, required_entry_edge
-from core.estimator import estimate_p_fair
+from core.estimator import estimate_p_fair, compute_adaptive_vol_floor
 from core.execution import plan_order_actions, taker_fee_per_share
 from core.circuit_breaker import CircuitBreaker
 from runtime.retention import is_replay_archive_allowed
@@ -247,6 +247,7 @@ class PaperRunner:
         # Keep only the recent ~48h (600 windows) in memory for O(1) CircuitBreaker rebuilds
         # so 1-year ledgers (105k+ rows) never blow RAM or stall the main loop.
         self._recent_records = deque(maxlen=600)
+        self._effective_vol_floor_bps = float(config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0))
         self._initial_capital = float(config.PARAMS.get("INITIAL_CAPITAL_USD", 100.0))
         # Monotonic order ids. The old `int(now*1000) % 1000000` wrapped every
         # ~16.7 minutes and could reuse a stale queue_ahead entry.
@@ -328,6 +329,42 @@ class PaperRunner:
             enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True))
         )
         self._load_ledger_history()
+
+    def _compute_effective_vol_floor(self, now: float) -> float:
+        """Compute slow adaptive volatility floor from recent completed 5m windows (zero look-ahead)."""
+        base_floor = float(config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0))
+        if not bool(config.PARAMS.get("ENABLE_ADAPTIVE_VOL_FLOOR", True)):
+            return round(base_floor, 2)
+        min_floor = float(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MIN_BPS", 11.0))
+        win_n = max(1, int(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_WINDOW", 12)))
+        min_win = max(1, int(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MIN_WINDOWS", 6)))
+        mult = float(config.PARAMS.get("ADAPTIVE_VOL_FLOOR_MULT", 1.15))
+        max_age_s = max(3600.0, win_n * 300.0 + 1800.0)
+        recent_moves = []
+        now_f = float(now)
+        for rec in reversed(self._recent_records):
+            if len(recent_moves) >= win_n:
+                break
+            try:
+                rec_end = float(rec.get("end") or rec.get("start") or 0.0)
+                if rec_end <= 0.0 or rec_end > now_f + 1e-6:
+                    continue
+                if (now_f - rec_end) > max_age_s:
+                    break
+                o_px = float(rec.get("open_px") or 0.0)
+                c_px = float(rec.get("close_px") or 0.0)
+                if o_px > 0.0 and c_px > 0.0:
+                    recent_moves.append(abs(c_px - o_px) / o_px * 10000.0)
+            except (TypeError, ValueError):
+                continue
+        return compute_adaptive_vol_floor(
+            recent_moves,
+            base_floor_bps=base_floor,
+            min_floor_bps=min_floor,
+            mult=mult,
+            min_windows=min_win,
+            enabled=True,
+        )
 
     def start_window(
         self,
@@ -1073,9 +1110,11 @@ class PaperRunner:
         """
         tau = max(0.0, self.window_end - now)
         open_px = getattr(self, "open_price", 0.0)
+        eff_vol_floor = self._compute_effective_vol_floor(now)
+        self._effective_vol_floor_bps = eff_vol_floor
         vol_bps = max(
-            float(getattr(spot, "realized_vol_bps", 15.0) or 15.0),
-            float(config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0)),
+            float(getattr(spot, "realized_vol_bps", eff_vol_floor) or eff_vol_floor),
+            eff_vol_floor,
         )
 
         # None means the feed's freshness guard rejected its cached TWAP.
@@ -1605,6 +1644,7 @@ class PaperRunner:
 
         eval_params = dict(
             config.PARAMS,
+            EFFECTIVE_VOL_FLOOR_BPS=eff_vol_floor,
             AVAILABLE_CAPITAL=available_cap,
             COMMITTED_WINDOW_COST=committed_cost,
             HELD_LEG_COST=held_leg_cost,
@@ -2530,6 +2570,7 @@ class PaperRunner:
             "return_bps": round(bin_bps, 2),            # Binance vs Binance open
             "poly_return_bps": round(poly_bps, 2),      # Poly TWAP vs Poly strike
             "realized_vol_bps": round(getattr(spot, "realized_vol_bps", 15.0), 2),
+            "effective_vol_floor_bps": round(float(getattr(self, "_effective_vol_floor_bps", config.PARAMS.get("MIN_MODEL_VOL_BPS", 14.0))), 2),
             "regime": micro_regime,
             "micro_regime": micro_regime,
             "snr": snr,

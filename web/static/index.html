@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.5.22">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.0">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -21,7 +21,7 @@
         </span>
         <span class="brand-name">PM-QUANT</span>
       </a>
-      <span class="brand-version" id="page-version">v3.5</span>
+      <span class="brand-version" id="page-version">v3.6</span>
     </div>
 
     <div class="sidebar-top">
@@ -999,11 +999,11 @@
           </div>
         </div>
         <div class="guide-section">
-          <h3 class="guide-section-title">三、v3.5 纯 Taker 控仓与终局调仓规则</h3>
+          <h3 class="guide-section-title">三、v3.6 自适应低波定价与纯 Taker 控仓规则</h3>
           <div class="guide-list">
             <div class="guide-item">
               <span class="guide-tag tag-ok">主动吃单</span>
-              <div class="guide-desc">已关闭逆向选择严重的被动挂单，采用 <strong>纯 Taker IOC 吃单</strong>：只在现货确认优势且扣费净边际达标时果断成交，抑制高价低赔率追单。</div>
+              <div class="guide-desc">采用 <strong>纯 Taker IOC 吃单 + 慢速波动率自适应地板（11~14 bps）</strong>：持续低波安静市平滑释放被过度压扁的错价机会，一旦波动抬升 0ms 锁定 14+ bps 防抢跑。</div>
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-warn">节奏控仓</span>
@@ -1111,6 +1111,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.5.22"></script>
+  <script src="/static/app.js?v=3.6.0"></script>
 </body>
 </html>

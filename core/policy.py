@@ -276,8 +276,10 @@ def _has_heavy_ask_wall(book: OrderBook, params: Dict[str, float]) -> bool:
 
 
 def _compute_p_fair(spot: SpotState, tau_s: float, params: Dict[str, float]) -> float:
-    """Compute Asian 60s-TWAP settlement probability P*(Up) with empirical vol floor."""
-    vol_floor = float(params.get("MIN_MODEL_VOL_BPS", 14.0))
+    """Compute Asian 60s-TWAP settlement probability P*(Up) with adaptive vol floor."""
+    base_floor = float(params.get("MIN_MODEL_VOL_BPS", 14.0))
+    eff_floor = params.get("EFFECTIVE_VOL_FLOOR_BPS")
+    vol_floor = float(eff_floor) if (eff_floor is not None and float(eff_floor) > 0.0) else base_floor
     vol_bps = max(float(getattr(spot, "realized_vol_bps", vol_floor) or vol_floor), vol_floor)
     open_px = float(getattr(spot, "open_price", 0.0) or 0.0)
     unit_var = bool(params.get("MODEL_T5_UNIT_VARIANCE", False))
