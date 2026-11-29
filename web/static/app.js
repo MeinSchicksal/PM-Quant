@@ -2643,16 +2643,27 @@ function getStatementItems(hist) {
   return Array.isArray(arr) ? arr : [];
 }
 
+function _stmtBetRoiVal(item) {
+  if (!item || Number(item.turnover || 0) <= 1e-4) return null;
+  return Number(item.turnover_roi_pct ?? 0);
+}
+
+function _stmtBetRoiTxt(item) {
+  const v = _stmtBetRoiVal(item);
+  return v === null ? "--" : fmtPct(v, true);
+}
+
 function formatStmtHoverText(item) {
   if (!item) return "悬停或点按柱体查看该期详情";
   const pnlCls = item.pnl > 1e-4 ? "up" : item.pnl < -1e-4 ? "down" : "";
   const pfTxt = item.pf >= 99.0 ? "∞" : (item.pf > 0 ? item.pf.toFixed(2) : "--");
   const wrTxt = item.traded > 0 ? `${Number(item.win_rate).toFixed(1)}%` : "--";
+  const betRoiTxt = _stmtBetRoiTxt(item);
   return `
     <span class="shr-key">${escapeHtml(item.full_label || item.label)}</span>
     <span class="shr-sep">·</span>
     <b class="${pnlCls}">${fmtMoney(item.pnl, true)}</b>
-    <span>(${fmtPct(item.roi_pct, true)})</span>
+    <span>(下注回报 ${betRoiTxt})</span>
     <span class="shr-sep">·</span>
     <span>${item.traded} 场 (${item.wins}胜${item.losses}负 · 胜率 ${wrTxt} · PF ${pfTxt})</span>
   `;
@@ -2834,7 +2845,7 @@ function renderStatementCalendar(dailyItems) {
     const isToday = dk === todayStr;
     if (item && item.traded > 0) {
       const cls = item.pnl > 1e-4 ? "is-pos" : (item.pnl < -1e-4 ? "is-neg" : "is-flat");
-      const tip = `${dk} · 净盈亏 ${fmtMoney(item.pnl, true)} (${fmtPct(item.roi_pct, true)}) · ${item.wins}胜${item.losses}负`;
+      const tip = `${dk} · 净盈亏 ${fmtMoney(item.pnl, true)} (下注回报 ${_stmtBetRoiTxt(item)}) · ${item.wins}胜${item.losses}负`;
       html += `
         <button type="button" class="stmt-cal-cell ${cls}${isToday ? " is-today" : ""}" data-jump-date="${dk}" title="${escapeHtml(tip)}" role="gridcell">
           <span class="scc-day">${d}</span>
@@ -2922,7 +2933,7 @@ function renderStatementView(hist) {
     $("stmt-kpi-best").className = `skc-val ${bestItem && bestItem.pnl > 0 ? "up" : ""}`;
   }
   if ($("stmt-kpi-best-sub")) {
-    $("stmt-kpi-best-sub").textContent = bestItem ? `${bestItem.label} · ${fmtPct(bestItem.roi_pct, true)}` : "--";
+    $("stmt-kpi-best-sub").textContent = bestItem ? `${bestItem.label} · 下注回报 ${_stmtBetRoiTxt(bestItem)}` : "--";
   }
 
   if ($("stmt-kpi-worst-lbl")) $("stmt-kpi-worst-lbl").textContent = `最差单${meta.unit}`;
@@ -2931,7 +2942,7 @@ function renderStatementView(hist) {
     $("stmt-kpi-worst").className = `skc-val ${worstItem && worstItem.pnl < 0 ? "down" : ""}`;
   }
   if ($("stmt-kpi-worst-sub")) {
-    $("stmt-kpi-worst-sub").textContent = worstItem ? `${worstItem.label} · ${fmtPct(worstItem.roi_pct, true)}` : "--";
+    $("stmt-kpi-worst-sub").textContent = worstItem ? `${worstItem.label} · 下注回报 ${_stmtBetRoiTxt(worstItem)}` : "--";
   }
 
   // Chart or Calendar
@@ -2961,7 +2972,8 @@ function renderStatementView(hist) {
   const rev = items.slice().reverse();
   const rowsHtml = rev.map((it) => {
     const pnlCls = it.pnl > 1e-4 ? "up" : (it.pnl < -1e-4 ? "down" : "");
-    const roiCls = it.roi_pct > 1e-4 ? "up" : (it.roi_pct < -1e-4 ? "down" : "");
+    const betRoiVal = _stmtBetRoiVal(it);
+    const roiCls = betRoiVal !== null ? (betRoiVal > 1e-4 ? "up" : (betRoiVal < -1e-4 ? "down" : "")) : "";
     const pfTxt = it.pf >= 99.0 ? "∞" : (it.pf > 0 ? it.pf.toFixed(2) : "--");
     const wrTxt = it.traded > 0 ? `${Number(it.win_rate).toFixed(1)}%` : "--";
     const subDays = (stmtGranularity !== "daily" && it.days_total > 0)
@@ -2981,7 +2993,7 @@ function renderStatementView(hist) {
         <div class="sr-col sr-col-wr is-right">${wrTxt}</div>
         <div class="sr-col sr-col-pf is-right">${pfTxt}</div>
         <div class="sr-col sr-col-turn is-right">${fmtMoney(it.turnover)}</div>
-        <div class="sr-col sr-col-roi is-right ${roiCls}">${fmtPct(it.roi_pct, true)}</div>
+        <div class="sr-col sr-col-roi is-right ${roiCls}">${_stmtBetRoiTxt(it)}</div>
         <div class="sr-col sr-col-pnl is-right ${pnlCls}">${fmtMoney(it.pnl, true)}</div>
       </div>
     `;
