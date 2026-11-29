@@ -505,7 +505,15 @@ class TestInvestorDashboard(unittest.TestCase):
                     self.assertEqual(live_fx["source"], "yahoo_fx")
                     self.assertEqual(live_fx["market_time"], "11/28 11:30")
                     self.assertTrue(live_fx["is_realtime_source"])
+                    self.assertTrue(live_fx["refreshed"])
                     self.assertEqual(len(calls), 3)
+
+                # 6. 上游临时失败时，force_refresh=True 必须严格保留上次同步汇率，绝不退回默认值
+                with patch.object(ws, "_fetch_usd_cny_from_web", return_value=(None, None, "")):
+                    fallback_fx = ws._get_usd_cny_fx(force_refresh=True)
+                    self.assertAlmostEqual(fallback_fx["rate"], 6.6541, places=4)
+                    self.assertEqual(fallback_fx["source"], "yahoo_fx")
+                    self.assertFalse(fallback_fx["refreshed"])
         finally:
             ws._FX_SYNC_EVENT.set()
             with ws._FX_CACHE_LOCK:

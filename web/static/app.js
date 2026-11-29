@@ -302,6 +302,12 @@ function getTodayBjtDate() {
   return `${y}-${m}-${day}`;
 }
 
+function getCurrencyRenderKey() {
+  if (displayCurrency !== "CNY") return "USD";
+  const r = Number(fxUsdCny.rate || 0);
+  return `CNY:${Number.isFinite(r) && r > 0 ? r.toFixed(4) : "0.0000"}`;
+}
+
 function fmtMoney(v, signed = false) {
   const raw = Number(v || 0);
   const isCny = displayCurrency === "CNY";
@@ -382,22 +388,27 @@ function initCurrency() {
 
 async function syncDailyFxRate(force = false) {
   const today = getTodayBjtDate();
-  const hasFreshRealtime = fxUsdCny.date === today && REALTIME_FX_SOURCES.has(fxUsdCny.source);
-  if (!force && hasFreshRealtime) {
+  const hasSavedValid = VALID_FX_SOURCES.has(fxUsdCny.source) && Number.isFinite(fxUsdCny.rate) && fxUsdCny.rate >= 5.0 && fxUsdCny.rate <= 10.0;
+  // 非强制同步（如页面刷新）时，严格沿用上次同步后的有效汇率，避免停留人民币模式下汇率擅自跳变
+  if (!force && hasSavedValid) {
     updateCurrencyToggleUI();
-    return false;
+    return { ok: true, refreshed: false, changed: false };
   }
   try {
-    const needForceRefresh = force || !REALTIME_FX_SOURCES.has(fxUsdCny.source);
-    const url = needForceRefresh ? `/api/fx?refresh=1&_t=${Date.now()}` : `/api/fx?_t=${Date.now()}`;
+    const url = force ? `/api/fx?refresh=1&_t=${Date.now()}` : `/api/fx?_t=${Date.now()}`;
     const resp = await fetchWithTimeout(url, { cache: "no-store" }, 6500);
-    if (!resp.ok) return false;
+    if (!resp.ok) return { ok: false, refreshed: false, changed: false };
     const data = await resp.json();
     const r = Number(data?.rate || 0);
     const src = String(data?.source || "");
+    const isTrusted = VALID_FX_SOURCES.has(src);
     if (Number.isFinite(r) && r >= 5.0 && r <= 10.0) {
+      // 若本地已有上次同步后的有效汇率，绝不被非权威兜底源(default)覆盖
+      if (!isTrusted && hasSavedValid) {
+        updateCurrencyToggleUI();
+        return { ok: false, refreshed: false, changed: false };
+      }
       const prevRate = Number(fxUsdCny.rate || 0);
-      const isTrusted = VALID_FX_SOURCES.has(src);
       fxUsdCny = {
         rate: r,
         date: String(data.date || (data.synced_today ? today : "")),
@@ -412,22 +423,21 @@ async function syncDailyFxRate(force = false) {
       }
       updateCurrencyToggleUI();
       const changed = Math.abs(r - prevRate) >= 1e-4;
-      // 仅当汇率确实变化且当前正在查看人民币时，静默更新当前可见页金额
       if (displayCurrency === "CNY" && changed) {
         refreshVisibleMoneyOnly();
       }
-      if (!data.synced_today && !_fxRetryTimer) {
+      if (!isTrusted && !_fxRetryTimer) {
         _fxRetryTimer = setTimeout(() => {
           _fxRetryTimer = null;
-          syncDailyFxRate(true);
+          syncDailyFxRate(false);
         }, 5000);
       }
-      return changed;
+      return { ok: isTrusted, refreshed: Boolean(data.refreshed ?? isTrusted), changed };
     }
   } catch (_) {
-    // keep cached/default rate silently
+    // 同步失败时安全保留上次同步后的汇率
   }
-  return false;
+  return { ok: false, refreshed: false, changed: false };
 }
 
 function computeOverviewPaceMetrics(hist, live) {
@@ -532,21 +542,22 @@ function patchOverviewMoneyTexts(hist, live) {
   }
   drawEquityCurve(hist);
   renderMarketDifficulty24h(hist);
-  _renderedCurrency.overview = displayCurrency;
+  _renderedCurrency.overview = getCurrencyRenderKey();
 }
 
 function refreshVisibleMoneyOnly() {
+  const renderKey = getCurrencyRenderKey();
   if (currentPage === "overview") {
-    if (cachedHistory) patchOverviewMoneyTexts(cachedHistory, cachedLive);
+    if (cachedHistory) updateOverview(cachedLive || {}, cachedHistory);
   } else if (currentPage === "history") {
     if (cachedHistory) {
       renderHistoryTable(cachedHistory);
-      _renderedCurrency.history = displayCurrency;
+      _renderedCurrency.history = renderKey;
     }
   } else if (currentPage === "market") {
     if (cachedLive) {
       updateMarket(cachedLive);
-      _renderedCurrency.market = displayCurrency;
+      _renderedCurrency.market = renderKey;
     }
   }
   if (cachedModalWindow && !cachedModalWindow.archive_pruned && !$("round-detail-modal")?.hidden) {
@@ -564,18 +575,21 @@ async function toggleCurrency() {
   refreshVisibleMoneyOnly();
 
   if (displayCurrency === "USD") {
-    showToast("已切换美元 ($ USD) 显示", "brand", "currency");
-    syncDailyFxRate(true);
+    showToast("已切换美元 ($ USD) 标准账本显示", "brand", "currency");
     return;
   }
 
-  // 每次切到人民币都实时向后端拉取最新盘口汇率，并用序号防止连点竞态
-  await syncDailyFxRate(true);
+  // 从美元切到人民币时：先用上次同步后的汇率即时显示，再同步最新实时汇率并刷新
+  const res = await syncDailyFxRate(true);
   if (mySeq !== _fxToggleSeq || displayCurrency !== "CNY") return;
   refreshVisibleMoneyOnly();
   const rateTxt = Number(fxUsdCny.rate || 6.68).toFixed(4);
   const metaTxt = formatFxSourceMeta(fxUsdCny);
-  showToast(`已切换人民币显示（1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand", "currency");
+  if (res && res.refreshed) {
+    showToast(`已切换人民币显示（最新同步 1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand", "currency");
+  } else {
+    showToast(`已切换人民币显示（沿用上次汇率 1 USD = ¥${rateTxt} · ${metaTxt}）`, "brand", "currency");
+  }
 }
 
 function fmtPct(v, signed = true) {
@@ -716,21 +730,22 @@ function switchPage(page) {
   if (titleEl) titleEl.textContent = PAGE_TITLES[target];
 
   requestAnimationFrame(() => {
+    const curKey = getCurrencyRenderKey();
     if (target === "overview" && cachedHistory) {
-      if (_renderedCurrency.overview !== displayCurrency) {
-        patchOverviewMoneyTexts(cachedHistory, cachedLive);
+      if (_renderedCurrency.overview !== curKey) {
+        updateOverview(cachedLive || {}, cachedHistory);
       } else {
         drawEquityCurve(cachedHistory);
       }
     }
-    if (target === "history" && cachedHistory && _renderedCurrency.history !== displayCurrency) {
+    if (target === "history" && cachedHistory && _renderedCurrency.history !== curKey) {
       renderHistoryTable(cachedHistory);
-      _renderedCurrency.history = displayCurrency;
+      _renderedCurrency.history = curKey;
     }
     if (target === "market" && cachedLive) {
-      if (_renderedCurrency.market !== displayCurrency) {
+      if (_renderedCurrency.market !== curKey) {
         updateMarket(cachedLive);
-        _renderedCurrency.market = displayCurrency;
+        _renderedCurrency.market = curKey;
       } else {
         drawLivePriceChart(cachedLive);
       }
@@ -1264,7 +1279,7 @@ function translateDecisionReason(rawReason) {
 // ============================================================================
 function updateOverview(live, hist) {
   if (!hist) return;
-  _renderedCurrency.overview = displayCurrency;
+  _renderedCurrency.overview = getCurrencyRenderKey();
 
   const totalPnl = Number(hist.total_pnl || 0);
   const totalWon = Number(hist.total_won || 0);
@@ -2517,7 +2532,7 @@ function renderHistoryTable(hist) {
   const tbody = $("history-tbody");
   const countEl = $("history-count");
   if (!tbody) return;
-  _renderedCurrency.history = displayCurrency;
+  _renderedCurrency.history = getCurrencyRenderKey();
   syncStrategyFeatures(hist);
   syncHistoryFilterButtons(hist);
 
@@ -2655,7 +2670,7 @@ function triggerCardShimmer(cardEl) {
 function updateMarket(live) {
   syncStrategyFeatures(live);
   if (!live || live.status === "idle") return;
-  _renderedCurrency.market = displayCurrency;
+  _renderedCurrency.market = getCurrencyRenderKey();
 
   if (live.slug && live.slug !== liveSelectedActionSlug) {
     liveSelectedActionIdx = null;
@@ -5865,10 +5880,15 @@ async function refreshHistoryInBackground(isManual = false, curSlug = null, curF
     if (versionEl && activeVer) {
       versionEl.textContent = activeVer;
     }
-    if (cachedLive) {
-      updateOverview(cachedLive, hist);
-    }
+    updateOverview(cachedLive || {}, hist);
     renderHistoryTable(hist);
+    if (cachedModalWindow && !cachedModalWindow.archive_pruned && !$("round-detail-modal")?.hidden && cachedModalRecord?.slug) {
+      const latestRec = (Array.isArray(hist?.records) ? hist.records : []).find((r) => r?.slug === cachedModalRecord.slug);
+      if (latestRec) {
+        cachedModalRecord = normalizeRecord(latestRec);
+        renderModalDetailContent(cachedModalWindow, cachedModalRecord);
+      }
+    }
   } catch (_) {
     // Non-fatal in background channel; next tick will retry
   } finally {
@@ -6361,10 +6381,9 @@ document.addEventListener("DOMContentLoaded", () => {
   if (currBtn) {
     currBtn.addEventListener("click", toggleCurrency);
   }
+  // 仅当本地尚无上次同步的有效汇率时拉取一次服务端已同步汇率；已有则严格沿用上次同步汇率
   syncDailyFxRate(false);
   setInterval(updateSmoothCountdowns, 250);
-  // Check once an hour whether Beijing calendar day rolled over (still fetches at most once/day)
-  setInterval(() => syncDailyFxRate(false), 3600 * 1000);
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {

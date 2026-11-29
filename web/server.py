@@ -520,17 +520,20 @@ def _get_usd_cny_fx(force_refresh: bool = False) -> dict:
         try:
             rate, src, mkt_time = _unpack_fx_fetch(_fetch_usd_cny_from_web(timeout=2.5))
             fa = _now_bjt_hms()
-            if rate is not None and src in _FX_VALID_SOURCES:
+            got_fresh = bool(rate is not None and src in _FX_VALID_SOURCES)
+            if got_fresh:
                 _persist_fx_cache(rate, today, src, cache_file=cache_file, market_time=mkt_time, fetched_at=fa)
             with _FX_CACHE_LOCK:
-                if rate is not None and src in _FX_VALID_SOURCES:
+                if got_fresh:
                     _FX_CACHE["rate"] = rate
                     _FX_CACHE["date"] = today
                     _FX_CACHE["source"] = src
                     _FX_CACHE["market_time"] = mkt_time
                     _FX_CACHE["fetched_at"] = fa
                 _FX_CACHE["refreshing"] = False
-                return _fx_snapshot_locked(today)
+                snap = _fx_snapshot_locked(today)
+                snap["refreshed"] = got_fresh
+                return snap
         finally:
             with _FX_CACHE_LOCK:
                 _FX_CACHE["refreshing"] = False
