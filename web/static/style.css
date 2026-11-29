@@ -3609,8 +3609,8 @@ html, body {
   .sidebar-nav {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
   }
   .sidebar-nav .nav-tab {
     flex-direction: column;
@@ -8116,5 +8116,538 @@ html[data-theme="dark"] .prob-teal {
     height: 29px;
     font-size: 10px;
     border-radius: 4px;
+  }
+}
+
+/* ==========================================================================
+   OVERVIEW PERIOD SCOPE BAR (TODAY / WEEK / MONTH / YEAR / ALL)
+   ========================================================================== */
+.overview-period-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+
+.opb-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.opb-label {
+  color: var(--caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.opb-active-text {
+  color: var(--ink-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.opb-toggle {
+  flex-shrink: 0;
+}
+
+#equity-range-toggle[hidden] {
+  display: none;
+}
+
+/* ==========================================================================
+   VIEW 3: PERIOD STATEMENT (DAILY / WEEKLY / MONTHLY / YEARLY)
+   ========================================================================== */
+.stmt-header-panel,
+.stmt-viz-panel,
+.stmt-table-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 22px;
+}
+
+.stmt-header-panel .bento-panel-head,
+.stmt-viz-panel .bento-panel-head,
+.stmt-table-panel .bento-panel-head {
+  margin-bottom: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.stmt-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.stmt-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.skc-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--caption);
+}
+
+.skc-val {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.skc-val.up { color: var(--up); }
+.skc-val.down { color: var(--down); }
+
+.skc-sub {
+  font-size: 11px;
+  color: var(--caption);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stmt-viz-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.stmt-hover-readout {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.stmt-hover-readout .shr-key {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.stmt-hover-readout .shr-sep {
+  opacity: 0.45;
+}
+
+.stmt-hover-readout b {
+  font-weight: 700;
+  color: var(--ink);
+}
+.stmt-hover-readout b.up { color: var(--up); }
+.stmt-hover-readout b.down { color: var(--down); }
+
+.stmt-viz-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.stmt-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stmt-cal-nav[hidden],
+.stmt-viz-toggle[hidden],
+.stmt-bar-wrap[hidden],
+.stmt-calendar-wrap[hidden] {
+  display: none;
+}
+
+.stmt-cal-month {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 78px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stmt-bar-wrap {
+  width: 100%;
+  height: 224px;
+}
+
+.stmt-bar-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+/* Monthly PnL Calendar (Native Soft Semantic Palette) */
+.stmt-calendar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stmt-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--caption);
+  padding-bottom: 4px;
+}
+
+.stmt-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.stmt-cal-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  min-height: 64px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-subtle);
+  text-align: left;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.stmt-cal-cell.is-pad {
+  background: transparent;
+  border-color: transparent;
+}
+
+.stmt-cal-cell.is-empty {
+  opacity: 0.6;
+}
+
+.stmt-cal-cell.is-pos {
+  background: var(--up-soft);
+  border-color: var(--up-border);
+  cursor: pointer;
+}
+
+.stmt-cal-cell.is-neg {
+  background: var(--down-soft);
+  border-color: var(--down-border);
+  cursor: pointer;
+}
+
+.stmt-cal-cell.is-flat {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  cursor: pointer;
+}
+
+.stmt-cal-cell.is-pos:hover,
+.stmt-cal-cell.is-neg:hover,
+.stmt-cal-cell.is-flat:hover {
+  border-color: var(--ink-secondary);
+}
+
+.stmt-cal-cell.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.scc-day {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--label);
+}
+
+.scc-pnl {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.stmt-cal-cell.is-pos .scc-pnl { color: var(--up); }
+.stmt-cal-cell.is-neg .scc-pnl { color: var(--down); }
+
+.scc-wl {
+  font-size: 10px;
+  color: var(--caption);
+}
+
+.scc-none {
+  font-size: 11px;
+  color: var(--caption);
+  opacity: 0.6;
+}
+
+/* Flat Terminal Period Breakdown Table */
+.stmt-table-head,
+.stmt-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.7fr) 128px 74px 80px 104px 86px 112px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.stmt-table-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--caption);
+}
+
+.stmt-table-head .is-right,
+.stmt-row .is-right {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.stmt-table-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.stmt-row {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.14s ease;
+}
+
+.stmt-row:last-child {
+  border-bottom: none;
+}
+
+.stmt-row.is-clickable {
+  cursor: pointer;
+}
+
+.stmt-row:hover {
+  background: var(--surface-subtle);
+}
+
+.sr-col {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sr-col-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sr-key-main {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sr-days-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--caption);
+  font-weight: 500;
+}
+
+.sr-mob-sub {
+  display: none;
+}
+
+.sr-col-trades small {
+  font-size: 11px;
+  color: var(--caption);
+}
+
+.sr-col-roi {
+  font-weight: 600;
+}
+.sr-col-roi.up { color: var(--up); }
+.sr-col-roi.down { color: var(--down); }
+
+.sr-col-pnl {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.sr-col-pnl.up { color: var(--up); }
+.sr-col-pnl.down { color: var(--down); }
+
+[data-theme="dark"] .stmt-kpi-cell {
+  background: rgba(15, 23, 42, 0.36);
+}
+
+[data-theme="dark"] .stmt-row:hover {
+  background: rgba(30, 41, 59, 0.45);
+}
+
+@media (max-width: 960px) {
+  .stmt-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stmt-table-head,
+  .stmt-row {
+    grid-template-columns: minmax(140px, 1.5fr) 110px 66px 68px 80px 96px;
+    gap: 8px;
+  }
+  .stmt-table-head > span:nth-child(5),
+  .sr-col-turn {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .overview-period-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .opb-toggle {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: 100%;
+  }
+  .opb-toggle .curve-range-btn {
+    padding: 6px 2px;
+    text-align: center;
+  }
+  .stmt-header-panel,
+  .stmt-viz-panel,
+  .stmt-table-panel {
+    padding: 15px 14px;
+    gap: 12px;
+  }
+  .stmt-header-panel .bento-panel-head,
+  .stmt-viz-panel .bento-panel-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .stmt-gran-toggle {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+  }
+  .stmt-gran-toggle .curve-range-btn {
+    padding: 6px 4px;
+    text-align: center;
+  }
+  .stmt-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stmt-kpi-cell {
+    padding: 10px 11px;
+  }
+  .skc-val {
+    font-size: 17px;
+  }
+  .stmt-viz-controls {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .stmt-bar-wrap {
+    height: 196px;
+  }
+  .stmt-cal-weekdays,
+  .stmt-cal-grid {
+    gap: 4px;
+  }
+  .stmt-cal-cell {
+    min-height: 52px;
+    padding: 5px 4px;
+    align-items: center;
+    text-align: center;
+    border-radius: 6px;
+  }
+  .scc-day {
+    font-size: 10px;
+  }
+  .scc-pnl {
+    font-size: 10px;
+    letter-spacing: -0.03em;
+  }
+  .scc-wl {
+    display: none;
+  }
+  .stmt-table-head {
+    display: none;
+  }
+  .stmt-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 3px 10px;
+    padding: 10px 4px;
+  }
+  .sr-col-key {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+  .sr-days-tag {
+    display: none;
+  }
+  .sr-mob-sub {
+    display: inline;
+    font-size: 11px;
+    color: var(--caption);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .sr-col-trades,
+  .sr-col-wr,
+  .sr-col-pf,
+  .sr-col-turn {
+    display: none;
+  }
+  .sr-col-pnl {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 13.5px;
+  }
+  .sr-col-roi {
+    grid-column: 2;
+    grid-row: 2;
+    font-size: 11px;
   }
 }

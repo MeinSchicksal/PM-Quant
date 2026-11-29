@@ -31,6 +31,7 @@ function setHtmlIfChanged(el, html) {
 const PAGE_TITLES = {
   overview: "交易总览",
   market: "实时工作区",
+  statement: "收益账单",
   history: "场次记录",
 };
 
@@ -150,7 +151,15 @@ let currentPage = "overview";
 let displayCurrency = "USD"; // "USD" | "CNY"
 let fxUsdCny = { rate: 6.68, date: "", source: "default" };
 let _fxRetryTimer = null;
-const _renderedCurrency = { overview: null, market: null, history: null };
+const _renderedCurrency = { overview: null, market: null, statement: null, history: null };
+let overviewPeriod = "all"; // "today" | "week" | "month" | "year" | "all"
+let stmtGranularity = "daily"; // "daily" | "weekly" | "monthly" | "yearly"
+let stmtVizMode = "bar"; // "bar" | "calendar"
+let stmtCalYear = null;
+let stmtCalMonth = null; // 1..12
+let stmtBarGeom = null;
+let stmtHoverIdx = null;
+let historyDateFilter = ""; // "" or "YYYY-MM-DD"
 let chartViewMode = "dual"; // "dual" | "price" | "prob"
 let historyFilterMode = "all"; // "all" | "traded" | "win" | "loss" | "maker" | "taker" | "flip"
 let historyTodayOnly = false;
@@ -271,7 +280,10 @@ function toggleTheme() {
   } catch (_) {
     // ignore
   }
-  if (cachedHistory) drawEquityCurve(cachedHistory);
+  if (cachedHistory) {
+    drawEquityCurve(getOverviewEffectiveHist(cachedHistory));
+    if (stmtVizMode === "bar") drawStatementBarChart(getStatementItems(cachedHistory));
+  }
   if (cachedLive) drawLivePriceChart(cachedLive);
   if (cachedModalWindow && !$("round-detail-modal")?.hidden) {
     drawModalHistoryChart(cachedModalWindow, cachedModalRecord);
@@ -549,6 +561,11 @@ function refreshVisibleMoneyOnly() {
   const renderKey = getCurrencyRenderKey();
   if (currentPage === "overview") {
     if (cachedHistory) updateOverview(cachedLive || {}, cachedHistory);
+  } else if (currentPage === "statement") {
+    if (cachedHistory) {
+      renderStatementView(cachedHistory);
+      _renderedCurrency.statement = renderKey;
+    }
   } else if (currentPage === "history") {
     if (cachedHistory) {
       renderHistoryTable(cachedHistory);
@@ -735,7 +752,14 @@ function switchPage(page) {
       if (_renderedCurrency.overview !== curKey) {
         updateOverview(cachedLive || {}, cachedHistory);
       } else {
-        drawEquityCurve(cachedHistory);
+        drawEquityCurve(getOverviewEffectiveHist(cachedHistory));
+      }
+    }
+    if (target === "statement" && cachedHistory) {
+      if (_renderedCurrency.statement !== curKey) {
+        renderStatementView(cachedHistory);
+      } else if (stmtVizMode === "bar") {
+        drawStatementBarChart(getStatementItems(cachedHistory));
       }
     }
     if (target === "history" && cachedHistory && _renderedCurrency.history !== curKey) {
@@ -771,7 +795,8 @@ function initNavigation() {
     if (modal && !modal.hidden) return;
     if (e.key === "1") window.location.hash = "#overview";
     else if (e.key === "2") window.location.hash = "#market";
-    else if (e.key === "3") window.location.hash = "#history";
+    else if (e.key === "3") window.location.hash = "#statement";
+    else if (e.key === "4") window.location.hash = "#history";
     else if (e.key === "r" || e.key === "R") {
       fetchAll(true);
     } else if (e.key === "t" || e.key === "T") {
@@ -1274,19 +1299,94 @@ function translateDecisionReason(rawReason) {
   return /[\u4e00-\u9fa5]/.test(s) ? s : "正在持续观察实时行情，寻找划算的买入价格...";
 }
 
+const OVERVIEW_PERIOD_META = {
+  today: { title: "今日净收益", roiPrefix: "今日回报", sub: "北京时间 00:00 起算 · 账本余额保持连续" },
+  week:  { title: "本周净收益", roiPrefix: "本周回报", sub: "自然周一 00:00 起算 · 账本余额保持连续" },
+  month: { title: "本月净收益", roiPrefix: "本月回报", sub: "自然月 1 日 00:00 起算 · 账本余额保持连续" },
+  year:  { title: "今年净收益", roiPrefix: "今年回报", sub: "1 月 1 日 00:00 起算 · 账本余额保持连续" },
+  all:   { title: "累计净收益", roiPrefix: "总回报",   sub: "连续美元标准账本" },
+};
+
+function getOverviewEffectiveHist(rawHist) {
+  if (!rawHist) return rawHist;
+  if (overviewPeriod === "all" || !rawHist.period_metrics || rawHist.period !== overviewPeriod) {
+    return rawHist;
+  }
+  const pm = rawHist.period_metrics;
+  const startTs = Number(pm.start_ts || 0);
+  const scopedRecords = Array.isArray(rawHist.records)
+    ? rawHist.records.filter((r) => {
+        const ts = Number(r?.start || r?.end || 0);
+        return startTs <= 0 || ts >= startTs;
+      })
+    : [];
+  return {
+    ...rawHist,
+    total_pnl: pm.total_pnl,
+    total_won: pm.total_won,
+    total_lost: pm.total_lost,
+    roi_pct: pm.roi_pct,
+    turnover: pm.turnover,
+    turnover_roi_pct: pm.turnover_roi_pct,
+    total_rounds: pm.total_rounds,
+    traded_rounds: pm.traded_rounds,
+    wins: pm.wins,
+    losses: pm.losses,
+    flats: pm.flats,
+    win_rate: pm.win_rate,
+    avg_pnl: pm.avg_pnl,
+    avg_win: pm.avg_win,
+    avg_loss: pm.avg_loss,
+    total_fills: pm.total_fills,
+    execution_breakdown: pm.execution_breakdown,
+    equity_curve: pm.equity_curve,
+    curve_range: overviewPeriod,
+    curve_peak_pnl: pm.curve_peak_pnl,
+    curve_max_drawdown: pm.curve_max_drawdown,
+    curve_base_pnl: pm.curve_base_pnl,
+    max_drawdown: pm.curve_max_drawdown,
+    records: scopedRecords,
+    // Account real equity/cash always preserved from full ledger
+    initial_capital: rawHist.initial_capital,
+    available_capital: rawHist.available_capital,
+    free_capital: rawHist.free_capital,
+  };
+}
+
 // ============================================================================
 // VIEW 1: TRADING OVERVIEW (交易总览)
 // ============================================================================
-function updateOverview(live, hist) {
-  if (!hist) return;
+function updateOverview(live, rawHist) {
+  if (!rawHist) return;
   _renderedCurrency.overview = getCurrencyRenderKey();
+
+  const hist = getOverviewEffectiveHist(rawHist);
+  const pMeta = OVERVIEW_PERIOD_META[overviewPeriod] || OVERVIEW_PERIOD_META.all;
+  const pLbl = rawHist.period_label || "全部累计";
+  if ($("overview-period-desc")) {
+    $("overview-period-desc").textContent = overviewPeriod === "all"
+      ? `${pLbl} · ${pMeta.sub}`
+      : `${pLbl} · ${pMeta.sub}`;
+  }
+  if ($("hero-pnl-title")) $("hero-pnl-title").textContent = pMeta.title;
+  if ($("hero-roi-prefix")) $("hero-roi-prefix").textContent = pMeta.roiPrefix;
+  const curveToggleEl = $("equity-range-toggle");
+  if (curveToggleEl) {
+    curveToggleEl.hidden = overviewPeriod !== "all";
+  }
+  const periodToggle = $("overview-period-toggle");
+  if (periodToggle) {
+    periodToggle.querySelectorAll(".curve-range-btn[data-period]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.period === overviewPeriod);
+    });
+  }
 
   const totalPnl = Number(hist.total_pnl || 0);
   const totalWon = Number(hist.total_won || 0);
   const totalLost = Math.abs(Number(hist.total_lost || 0));
-  const initialCap = Number(hist.initial_capital || 100);
-  const availCap = Number(hist.available_capital ?? initialCap + totalPnl);
-  const freeCap = Number(hist.free_capital ?? availCap);
+  const initialCap = Number(rawHist.initial_capital || 100);
+  const availCap = Number(rawHist.available_capital ?? initialCap + Number(rawHist.total_pnl || 0));
+  const freeCap = Number(rawHist.free_capital ?? availCap);
   const turnover = Number(hist.turnover || 0);
   const equityRoi = Number(hist.roi_pct || 0);
   const turnoverRoi = Number(hist.turnover_roi_pct || 0);
@@ -1714,9 +1814,9 @@ function updateOverview(live, hist) {
     }
   }
 
-  // Render Cumulative Equity Curve & 24h Objective Market Difficulty
+  // Render Cumulative Equity Curve (scoped to active period) & Full-Day 288-Cell Matrix
   drawEquityCurve(hist);
-  renderMarketDifficulty24h(hist);
+  renderMarketDifficulty24h(rawHist);
 }
 
 let _diffSelectedIdx = null;
@@ -2389,7 +2489,7 @@ function initEquityCurveInteractions() {
     equityHoverIdx = null;
     canvas.style.cursor = "default";
     tooltip.hidden = true;
-    if (cachedHistory) drawEquityCurve(cachedHistory);
+    if (cachedHistory) drawEquityCurve(getOverviewEffectiveHist(cachedHistory));
   };
 
   canvas.addEventListener("mousemove", (e) => {
@@ -2524,7 +2624,467 @@ function buildRoundTableRow(rawRec, includeInsuranceCol = false) {
 }
 
 // ============================================================================
-// VIEW 3: FULL HISTORY LEDGER & FILTERING
+// VIEW 3: PERIOD STATEMENT (周期收益账单：按日 / 周 / 月 / 年)
+// ============================================================================
+const STMT_GRAN_META = {
+  daily:   { unit: "日", barTitle: "每日盈亏柱状图", calTitle: "月度每日盈亏日历", sub: "按北京时间自然日倒序 · 点击任意一天跳转查看当日场次" },
+  weekly:  { unit: "周", barTitle: "每周盈亏柱状图", calTitle: "每周盈亏柱状图",   sub: "按自然周（周一至周日）倒序汇总" },
+  monthly: { unit: "月", barTitle: "每月盈亏柱状图", calTitle: "每月盈亏柱状图",   sub: "按自然月倒序汇总 · 适合观察月度盈利稳定性" },
+  yearly:  { unit: "年", barTitle: "每年盈亏柱状图", calTitle: "每年盈亏柱状图",   sub: "按自然年倒序汇总" },
+};
+
+function getStatementItems(hist) {
+  const rep = hist?.period_reports || {};
+  const arr = rep[stmtGranularity];
+  return Array.isArray(arr) ? arr : [];
+}
+
+function formatStmtHoverText(item) {
+  if (!item) return "悬停或点按柱体查看该期详情";
+  const pnlCls = item.pnl > 1e-4 ? "up" : item.pnl < -1e-4 ? "down" : "";
+  const pfTxt = item.pf >= 99.0 ? "∞" : (item.pf > 0 ? item.pf.toFixed(2) : "--");
+  const wrTxt = item.traded > 0 ? `${Number(item.win_rate).toFixed(1)}%` : "--";
+  return `
+    <span class="shr-key">${escapeHtml(item.full_label || item.label)}</span>
+    <span class="shr-sep">·</span>
+    <b class="${pnlCls}">${fmtMoney(item.pnl, true)}</b>
+    <span>(${fmtPct(item.roi_pct, true)})</span>
+    <span class="shr-sep">·</span>
+    <span>${item.traded} 场 (${item.wins}胜${item.losses}负 · 胜率 ${wrTxt} · PF ${pfTxt})</span>
+  `;
+}
+
+function drawStatementBarChart(items) {
+  const canvas = $("statement-bar-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const wrap = canvas.parentElement;
+  const w = Math.max(260, (wrap ? wrap.clientWidth : canvas.clientWidth) || 520);
+  const h = Math.max(190, Math.min(250, (wrap ? wrap.clientHeight : 220) || 220));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pal = getPalette();
+  // Cap visible bars to keep labels crisp (daily: last 30d, weekly: 20w, monthly: 18m, yearly: all)
+  const cap = stmtGranularity === "daily" ? 30 : (stmtGranularity === "weekly" ? 20 : (stmtGranularity === "monthly" ? 18 : 12));
+  const series = (Array.isArray(items) ? items : []).slice(-cap);
+  if (series.length === 0) {
+    stmtBarGeom = null;
+    ctx.fillStyle = pal.axis;
+    ctx.font = "500 12.5px Inter, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("暂无已结算周期数据", w / 2, h / 2);
+    return;
+  }
+
+  const pnls = series.map((it) => Number(it.pnl || 0));
+  const rawMax = Math.max(0, ...pnls);
+  const rawMin = Math.min(0, ...pnls);
+  const span = Math.max(0.5, rawMax - rawMin);
+  const yMax = rawMax > 0 ? rawMax + span * 0.16 : span * 0.12;
+  const yMin = rawMin < 0 ? rawMin - span * 0.16 : -span * 0.08;
+
+  ctx.font = "500 10.5px Inter, -apple-system, sans-serif";
+  const maxLblW = Math.max(
+    ctx.measureText(fmtMoney(yMax, true)).width,
+    ctx.measureText(fmtMoney(yMin, true)).width,
+    ctx.measureText(fmtMoney(0, false)).width
+  );
+  const padL = Math.max(displayCurrency === "CNY" ? 64 : 54, Math.min(106, Math.ceil(maxLblW) + 14));
+  const padR = 14;
+  const padT = 14;
+  const padB = 28;
+  const plotW = Math.max(40, w - padL - padR);
+  const plotH = Math.max(60, h - padT - padB);
+  const yToPx = (val) => padT + ((yMax - val) / Math.max(1e-6, yMax - yMin)) * plotH;
+  const zeroY = yToPx(0);
+
+  // Horizontal grid lines (3-4 clean ticks)
+  const yTicks = [yMax, 0, yMin].filter((v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 1e-4);
+  if (yMax > 0.2) yTicks.push(yMax * 0.5);
+  if (yMin < -0.2) yTicks.push(yMin * 0.5);
+  yTicks.forEach((v) => {
+    const py = yToPx(v);
+    if (py < padT - 2 || py > padT + plotH + 2) return;
+    ctx.beginPath();
+    ctx.moveTo(padL, py);
+    ctx.lineTo(w - padR, py);
+    const isZero = Math.abs(v) < 1e-6;
+    ctx.strokeStyle = isZero ? pal.divider : pal.grid;
+    ctx.lineWidth = isZero ? 1.2 : 1;
+    ctx.stroke();
+
+    ctx.fillStyle = pal.axis;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(isZero ? fmtMoney(0, false) : fmtMoney(v, true), padL - 8, py);
+  });
+
+  // Bars
+  const n = series.length;
+  const slotW = plotW / n;
+  const barW = Math.max(4, Math.min(34, slotW * 0.62));
+  const barsMeta = [];
+  for (let i = 0; i < n; i++) {
+    const it = series[i];
+    const v = Number(it.pnl || 0);
+    const cx = padL + (i + 0.5) * slotW;
+    const x = cx - barW / 2;
+    const valY = yToPx(v);
+    const topY = Math.min(zeroY, valY);
+    const rawH = Math.abs(valY - zeroY);
+    const drawH = Math.abs(v) > 1e-6 ? Math.max(2, rawH) : 1.5;
+    const isHover = stmtHoverIdx === i;
+    const dim = stmtHoverIdx !== null && !isHover;
+
+    ctx.save();
+    ctx.globalAlpha = dim ? 0.35 : 1.0;
+    ctx.fillStyle = v > 1e-4 ? pal.up : (v < -1e-4 ? pal.down : pal.divider);
+    const r = Math.min(4, barW / 2, drawH / 2);
+    ctx.beginPath();
+    if (v >= 0) {
+      ctx.moveTo(x, topY + drawH);
+      ctx.lineTo(x, topY + r);
+      ctx.quadraticCurveTo(x, topY, x + r, topY);
+      ctx.lineTo(x + barW - r, topY);
+      ctx.quadraticCurveTo(x + barW, topY, x + barW, topY + r);
+      ctx.lineTo(x + barW, topY + drawH);
+    } else {
+      ctx.moveTo(x, topY);
+      ctx.lineTo(x + barW, topY);
+      ctx.lineTo(x + barW, topY + drawH - r);
+      ctx.quadraticCurveTo(x + barW, topY + drawH, x + barW - r, topY + drawH);
+      ctx.lineTo(x + r, topY + drawH);
+      ctx.quadraticCurveTo(x, topY + drawH, x, topY + drawH - r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    barsMeta.push({ x: padL + i * slotW, w: slotW, cx, item: it, idx: i });
+  }
+
+  // X-axis labels (auto-skip to never overlap)
+  const maxLabels = Math.max(3, Math.floor(plotW / (stmtGranularity === "weekly" ? 84 : 52)));
+  const step = Math.max(1, Math.ceil(n / maxLabels));
+  ctx.fillStyle = pal.axis;
+  ctx.font = "500 10.5px Inter, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (let i = 0; i < n; i++) {
+    if (i % step !== 0 && i !== n - 1) continue;
+    if (i !== n - 1 && (n - 1 - i) < step * 0.55) continue;
+    const cx = padL + (i + 0.5) * slotW;
+    ctx.fillText(series[i].label || series[i].key, cx, padT + plotH + 8);
+  }
+
+  stmtBarGeom = { bars: barsMeta, padL, plotW };
+}
+
+function renderStatementCalendar(dailyItems) {
+  const grid = $("stmt-cal-grid");
+  const monthLbl = $("stmt-cal-month-lbl");
+  if (!grid) return;
+
+  const byDate = {};
+  (dailyItems || []).forEach((it) => { byDate[it.key] = it; });
+
+  if (stmtCalYear === null || stmtCalMonth === null) {
+    const latestKey = (dailyItems && dailyItems.length > 0) ? dailyItems[dailyItems.length - 1].key : getTodayBjtDate();
+    const parts = String(latestKey || "").split("-");
+    stmtCalYear = Number(parts[0]) || new Date().getFullYear();
+    stmtCalMonth = Number(parts[1]) || (new Date().getMonth() + 1);
+  }
+
+  if (monthLbl) {
+    monthLbl.textContent = `${stmtCalYear}年${String(stmtCalMonth).padStart(2, "0")}月`;
+  }
+
+  const firstDay = new Date(Date.UTC(stmtCalYear, stmtCalMonth - 1, 1));
+  const daysInMonth = new Date(Date.UTC(stmtCalYear, stmtCalMonth, 0)).getUTCDate();
+  // Monday=0 .. Sunday=6
+  const leadEmpty = (firstDay.getUTCDay() + 6) % 7;
+  const todayStr = getTodayBjtDate();
+
+  let html = "";
+  for (let i = 0; i < leadEmpty; i++) {
+    html += `<div class="stmt-cal-cell is-pad" aria-hidden="true"></div>`;
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dk = `${stmtCalYear}-${String(stmtCalMonth).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const item = byDate[dk];
+    const isToday = dk === todayStr;
+    if (item && item.traded > 0) {
+      const cls = item.pnl > 1e-4 ? "is-pos" : (item.pnl < -1e-4 ? "is-neg" : "is-flat");
+      const tip = `${dk} · 净盈亏 ${fmtMoney(item.pnl, true)} (${fmtPct(item.roi_pct, true)}) · ${item.wins}胜${item.losses}负`;
+      html += `
+        <button type="button" class="stmt-cal-cell ${cls}${isToday ? " is-today" : ""}" data-jump-date="${dk}" title="${escapeHtml(tip)}" role="gridcell">
+          <span class="scc-day">${d}</span>
+          <strong class="scc-pnl">${fmtMoney(item.pnl, true)}</strong>
+          <span class="scc-wl">${item.wins}胜${item.losses}负</span>
+        </button>
+      `;
+    } else {
+      html += `
+        <div class="stmt-cal-cell is-empty${isToday ? " is-today" : ""}" role="gridcell">
+          <span class="scc-day">${d}</span>
+          <span class="scc-none">--</span>
+        </div>
+      `;
+    }
+  }
+  setHtmlIfChanged(grid, html);
+}
+
+function renderStatementView(hist) {
+  if (!hist) return;
+  _renderedCurrency.statement = getCurrencyRenderKey();
+
+  const meta = STMT_GRAN_META[stmtGranularity] || STMT_GRAN_META.daily;
+  const items = getStatementItems(hist);
+  const activeItems = items.filter((it) => Number(it.traded || 0) > 0 || Math.abs(Number(it.pnl || 0)) > 1e-6);
+
+  const granToggle = $("stmt-gran-toggle");
+  if (granToggle) {
+    granToggle.querySelectorAll("[data-gran]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.gran === stmtGranularity);
+    });
+  }
+
+  // Calendar toggle only available in daily granularity
+  const canCal = stmtGranularity === "daily";
+  if (!canCal && stmtVizMode === "calendar") stmtVizMode = "bar";
+  if ($("stmt-viz-toggle")) {
+    $("stmt-viz-toggle").hidden = !canCal;
+    $("stmt-viz-toggle").querySelectorAll("[data-viz]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.viz === stmtVizMode);
+    });
+  }
+  if ($("stmt-cal-nav")) $("stmt-cal-nav").hidden = !(canCal && stmtVizMode === "calendar");
+  if ($("stmt-bar-wrap")) $("stmt-bar-wrap").hidden = stmtVizMode === "calendar";
+  if ($("stmt-calendar-wrap")) $("stmt-calendar-wrap").hidden = stmtVizMode !== "calendar";
+  if ($("stmt-viz-title")) {
+    $("stmt-viz-title").textContent = (canCal && stmtVizMode === "calendar") ? meta.calTitle : meta.barTitle;
+  }
+
+  // 4 Summary KPIs
+  const sumPnl = activeItems.reduce((s, x) => s + Number(x.pnl || 0), 0);
+  const sumTraded = activeItems.reduce((s, x) => s + Number(x.traded || 0), 0);
+  const sumWins = activeItems.reduce((s, x) => s + Number(x.wins || 0), 0);
+  const sumLosses = activeItems.reduce((s, x) => s + Number(x.losses || 0), 0);
+  const sumDec = sumWins + sumLosses;
+  const sumWr = sumDec > 0 ? (sumWins / sumDec) * 100 : 0;
+
+  const winPeriods = activeItems.filter((x) => Number(x.pnl || 0) > 1e-4).length;
+  const lossPeriods = activeItems.filter((x) => Number(x.pnl || 0) < -1e-4).length;
+  const decPeriods = winPeriods + lossPeriods;
+  const periodWinRate = decPeriods > 0 ? (winPeriods / decPeriods) * 100 : 0;
+
+  let bestItem = null;
+  let worstItem = null;
+  activeItems.forEach((x) => {
+    if (!bestItem || Number(x.pnl) > Number(bestItem.pnl)) bestItem = x;
+    if (!worstItem || Number(x.pnl) < Number(worstItem.pnl)) worstItem = x;
+  });
+
+  if ($("stmt-kpi-pnl")) {
+    $("stmt-kpi-pnl").textContent = fmtMoney(sumPnl, true);
+    $("stmt-kpi-pnl").className = `skc-val ${sumPnl > 1e-4 ? "up" : sumPnl < -1e-4 ? "down" : ""}`;
+  }
+  if ($("stmt-kpi-pnl-sub")) {
+    $("stmt-kpi-pnl-sub").textContent = sumTraded > 0 ? `${sumTraded} 场 · 胜率 ${sumWr.toFixed(1)}%` : "暂无成交";
+  }
+  if ($("stmt-kpi-winp-lbl")) $("stmt-kpi-winp-lbl").textContent = `盈利${meta.unit}数占比`;
+  if ($("stmt-kpi-winp")) $("stmt-kpi-winp").textContent = decPeriods > 0 ? `${periodWinRate.toFixed(1)}%` : "--";
+  if ($("stmt-kpi-winp-sub")) $("stmt-kpi-winp-sub").textContent = `${winPeriods} 盈 / ${lossPeriods} 亏（共 ${activeItems.length} ${meta.unit}）`;
+
+  if ($("stmt-kpi-best-lbl")) $("stmt-kpi-best-lbl").textContent = `最佳单${meta.unit}`;
+  if ($("stmt-kpi-best")) {
+    $("stmt-kpi-best").textContent = bestItem ? fmtMoney(bestItem.pnl, true) : "--";
+    $("stmt-kpi-best").className = `skc-val ${bestItem && bestItem.pnl > 0 ? "up" : ""}`;
+  }
+  if ($("stmt-kpi-best-sub")) {
+    $("stmt-kpi-best-sub").textContent = bestItem ? `${bestItem.label} · ${fmtPct(bestItem.roi_pct, true)}` : "--";
+  }
+
+  if ($("stmt-kpi-worst-lbl")) $("stmt-kpi-worst-lbl").textContent = `最差单${meta.unit}`;
+  if ($("stmt-kpi-worst")) {
+    $("stmt-kpi-worst").textContent = worstItem ? fmtMoney(worstItem.pnl, true) : "--";
+    $("stmt-kpi-worst").className = `skc-val ${worstItem && worstItem.pnl < 0 ? "down" : ""}`;
+  }
+  if ($("stmt-kpi-worst-sub")) {
+    $("stmt-kpi-worst-sub").textContent = worstItem ? `${worstItem.label} · ${fmtPct(worstItem.roi_pct, true)}` : "--";
+  }
+
+  // Chart or Calendar
+  if (canCal && stmtVizMode === "calendar") {
+    renderStatementCalendar(items);
+    if ($("stmt-hover-readout")) {
+      $("stmt-hover-readout").textContent = "点击日历中有成交的日期，可查看当日逐场明细";
+    }
+  } else {
+    stmtHoverIdx = null;
+    drawStatementBarChart(items);
+    if ($("stmt-hover-readout")) {
+      $("stmt-hover-readout").textContent = "悬停或点按柱体查看该期详情";
+    }
+  }
+
+  // Breakdown Table (newest first)
+  if ($("stmt-table-sub")) $("stmt-table-sub").textContent = meta.sub;
+  if ($("stmt-table-count")) $("stmt-table-count").textContent = `${items.length} ${meta.unit}`;
+  const tbody = $("stmt-table-body");
+  if (!tbody) return;
+  if (items.length === 0) {
+    setHtmlIfChanged(tbody, `<div class="diff-empty-note">当前暂无已结算周期账单</div>`);
+    return;
+  }
+
+  const rev = items.slice().reverse();
+  const rowsHtml = rev.map((it) => {
+    const pnlCls = it.pnl > 1e-4 ? "up" : (it.pnl < -1e-4 ? "down" : "");
+    const roiCls = it.roi_pct > 1e-4 ? "up" : (it.roi_pct < -1e-4 ? "down" : "");
+    const pfTxt = it.pf >= 99.0 ? "∞" : (it.pf > 0 ? it.pf.toFixed(2) : "--");
+    const wrTxt = it.traded > 0 ? `${Number(it.win_rate).toFixed(1)}%` : "--";
+    const subDays = (stmtGranularity !== "daily" && it.days_total > 0)
+      ? `<span class="sr-days-tag">${it.days_profit}盈/${it.days_loss}亏</span>`
+      : "";
+    const jumpAttr = stmtGranularity === "daily" ? ` data-jump-date="${escapeHtml(it.key)}"` : "";
+    const clickCls = stmtGranularity === "daily" ? " is-clickable" : "";
+    const mobSub = `${it.traded}场 (${it.wins}胜${it.losses}负) · 胜率 ${wrTxt} · PF ${pfTxt}`;
+    return `
+      <div class="stmt-row${clickCls}"${jumpAttr} role="listitem"${stmtGranularity === "daily" ? ' tabindex="0" title="点击查看当日逐场记录"' : ""}>
+        <div class="sr-col sr-col-key">
+          <strong class="sr-key-main">${escapeHtml(it.full_label || it.label)}</strong>
+          ${subDays}
+          <span class="sr-mob-sub">${escapeHtml(mobSub)}</span>
+        </div>
+        <div class="sr-col sr-col-trades is-right">${it.traded} 场 <small>(${it.wins}胜${it.losses}负)</small></div>
+        <div class="sr-col sr-col-wr is-right">${wrTxt}</div>
+        <div class="sr-col sr-col-pf is-right">${pfTxt}</div>
+        <div class="sr-col sr-col-turn is-right">${fmtMoney(it.turnover)}</div>
+        <div class="sr-col sr-col-roi is-right ${roiCls}">${fmtPct(it.roi_pct, true)}</div>
+        <div class="sr-col sr-col-pnl is-right ${pnlCls}">${fmtMoney(it.pnl, true)}</div>
+      </div>
+    `;
+  }).join("");
+  setHtmlIfChanged(tbody, rowsHtml);
+}
+
+function jumpToHistoryDate(dateKey) {
+  if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+  historyDateFilter = dateKey;
+  historyTodayOnly = false;
+  const todayBtn = $("history-today-toggle");
+  if (todayBtn) {
+    todayBtn.classList.remove("active");
+    todayBtn.setAttribute("aria-pressed", "false");
+  }
+  window.location.hash = "#history";
+  if (cachedHistory) {
+    renderHistoryTable(cachedHistory);
+    // If local recent buffer has no rows for an older day, auto-fetch from server once
+    const tbody = $("history-tbody");
+    const olderBtn = tbody && tbody.querySelector("#history-fetch-older-btn");
+    if (olderBtn) {
+      fetchOlderHistoryPage(olderBtn, cachedHistory, 0);
+    }
+  }
+}
+
+function initStatementInteractions() {
+  const panel = $("view-statement");
+  if (!panel || panel.dataset.stmtBound) return;
+  panel.dataset.stmtBound = "1";
+
+  panel.addEventListener("click", (e) => {
+    const gBtn = e.target.closest("[data-gran]");
+    if (gBtn) {
+      const next = gBtn.dataset.gran;
+      if (next && next !== stmtGranularity) {
+        stmtGranularity = next;
+        stmtHoverIdx = null;
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    const vBtn = e.target.closest("[data-viz]");
+    if (vBtn) {
+      const nextV = vBtn.dataset.viz;
+      if (nextV && nextV !== stmtVizMode) {
+        stmtVizMode = nextV;
+        stmtHoverIdx = null;
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    if (e.target.closest("#stmt-cal-prev")) {
+      if (stmtCalYear !== null && stmtCalMonth !== null) {
+        stmtCalMonth -= 1;
+        if (stmtCalMonth < 1) { stmtCalMonth = 12; stmtCalYear -= 1; }
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    if (e.target.closest("#stmt-cal-next")) {
+      if (stmtCalYear !== null && stmtCalMonth !== null) {
+        stmtCalMonth += 1;
+        if (stmtCalMonth > 12) { stmtCalMonth = 1; stmtCalYear += 1; }
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    const jumpEl = e.target.closest("[data-jump-date]");
+    if (jumpEl && jumpEl.dataset.jumpDate) {
+      jumpToHistoryDate(jumpEl.dataset.jumpDate);
+    }
+  });
+
+  const canvas = $("statement-bar-canvas");
+  if (canvas) {
+    const hitBarAt = (clientX) => {
+      if (!stmtBarGeom || !stmtBarGeom.bars.length) return null;
+      const rect = canvas.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      for (const b of stmtBarGeom.bars) {
+        if (mx >= b.x && mx <= b.x + b.w) return b;
+      }
+      return null;
+    };
+    const updateHover = (bar) => {
+      const nextIdx = bar ? bar.idx : null;
+      if (nextIdx === stmtHoverIdx) return;
+      stmtHoverIdx = nextIdx;
+      if (cachedHistory) drawStatementBarChart(getStatementItems(cachedHistory));
+      const rd = $("stmt-hover-readout");
+      if (rd) setHtmlIfChanged(rd, formatStmtHoverText(bar ? bar.item : null));
+    };
+    canvas.addEventListener("mousemove", (e) => {
+      updateHover(hitBarAt(e.clientX));
+    });
+    canvas.addEventListener("mouseleave", () => {
+      updateHover(null);
+    });
+    canvas.addEventListener("click", (e) => {
+      const bar = hitBarAt(e.clientX);
+      if (bar) {
+        updateHover(bar);
+      }
+    });
+    canvas.addEventListener("touchstart", (e) => {
+      const t = e.touches && e.touches[0];
+      if (!t) return;
+      const bar = hitBarAt(t.clientX);
+      if (bar) updateHover(bar);
+    }, { passive: true });
+  }
+}
+
+// ============================================================================
+// VIEW 4: FULL HISTORY LEDGER & FILTERING
 // ============================================================================
 let _historyRenderCap = 200;
 
@@ -2536,7 +3096,17 @@ function renderHistoryTable(hist) {
   syncStrategyFeatures(hist);
   syncHistoryFilterButtons(hist);
 
-  const scopeKey = `${hist?.batch_id || ""}|${historyFilterMode}|${historyTodayOnly ? 1 : 0}`;
+  const dateChip = $("history-date-chip");
+  if (dateChip) {
+    if (historyDateFilter) {
+      dateChip.hidden = false;
+      dateChip.textContent = `日期: ${historyDateFilter} ×`;
+    } else {
+      dateChip.hidden = true;
+    }
+  }
+
+  const scopeKey = `${hist?.batch_id || ""}|${historyFilterMode}|${historyTodayOnly ? 1 : 0}|${historyDateFilter}`;
   if (scopeKey !== _historyServerScopeKey) {
     _historyServerScopeKey = scopeKey;
     _historyExtraRecords = [];
@@ -2567,10 +3137,11 @@ function renderHistoryTable(hist) {
     const d = new Date((Number(ts) + 8 * 3600) * 1000);
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
   };
+  const activeDayStr = historyDateFilter || (historyTodayOnly ? todayDateStr : "");
   const filtered = allRecords.filter((r) => {
-    if (historyTodayOnly && todayDateStr) {
-      const rDay = fmtBjtYmd(r.end_ts || r.start_ts);
-      if (rDay !== todayDateStr) return false;
+    if (activeDayStr) {
+      const rDay = fmtBjtYmd(r.start_ts || r.end_ts);
+      if (rDay !== activeDayStr) return false;
     }
     if (historyFilterMode === "traded") return r.traded;
     if (historyFilterMode === "win") return r.pnl > 1e-6;
@@ -2583,7 +3154,7 @@ function renderHistoryTable(hist) {
 
   const visible = filtered.slice(0, _historyRenderCap);
   if (countEl) {
-    const isNarrowed = historyFilterMode !== "all" || historyTodayOnly;
+    const isNarrowed = historyFilterMode !== "all" || historyTodayOnly || Boolean(historyDateFilter);
     const statHtml = isNarrowed
       ? `已载入 ${filtered.length} 场（总 ${totalServerRounds} 场）`
       : `${totalServerRounds} 场`;
@@ -2592,7 +3163,7 @@ function renderHistoryTable(hist) {
 
   const canFetchMoreFromServer = _historyServerHasMore && (
     (hist?.records_truncated && totalServerRounds > allRecords.length) ||
-    (totalServerRounds > rawRecords.length && (historyFilterMode !== "all" || historyTodayOnly))
+    (totalServerRounds > rawRecords.length && (historyFilterMode !== "all" || historyTodayOnly || Boolean(historyDateFilter)))
   );
 
   if (visible.length === 0) {
@@ -2633,7 +3204,8 @@ async function fetchOlderHistoryPage(btnEl, hist, currentMatchedCount) {
   btnEl.disabled = true;
   btnEl.textContent = "正在加载更早场次...";
   const batchParam = hist?.batch_id ? `&batch=${encodeURIComponent(hist.batch_id)}` : "";
-  const url = `/api/records?offset=${Math.max(0, currentMatchedCount)}&limit=300&filter=${encodeURIComponent(historyFilterMode)}&today_only=${historyTodayOnly ? "1" : "0"}${batchParam}`;
+  const dateParam = historyDateFilter ? `&date=${encodeURIComponent(historyDateFilter)}` : "";
+  const url = `/api/records?offset=${Math.max(0, currentMatchedCount)}&limit=300&filter=${encodeURIComponent(historyFilterMode)}&today_only=${historyTodayOnly ? "1" : "0"}${dateParam}${batchParam}`;
   try {
     const r = await fetchWithTimeout(url, { cache: "no-store" }, 10000);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -5848,7 +6420,7 @@ async function refreshHistoryInBackground(isManual = false, curSlug = null, curF
   }
   _historyInFlight = true;
   try {
-    const histUrl = `/api/history?limit=300&curve_range=${encodeURIComponent(equityCurveRange)}`;
+    const histUrl = `/api/history?limit=300&curve_range=${encodeURIComponent(equityCurveRange)}&period=${encodeURIComponent(overviewPeriod)}`;
     const histRes = await fetchWithTimeout(histUrl, { cache: "no-store" }, 8000);
     if (!histRes.ok) {
       throw new Error(`HTTP history=${histRes.status}`);
@@ -5881,6 +6453,9 @@ async function refreshHistoryInBackground(isManual = false, curSlug = null, curF
       versionEl.textContent = activeVer;
     }
     updateOverview(cachedLive || {}, hist);
+    if (currentPage === "statement" || _renderedCurrency.statement === null) {
+      renderStatementView(hist);
+    }
     renderHistoryTable(hist);
     if (cachedModalWindow && !cachedModalWindow.archive_pruned && !$("round-detail-modal")?.hidden && cachedModalRecord?.slug) {
       const latestRec = (Array.isArray(hist?.records) ? hist.records : []).find((r) => r?.slug === cachedModalRecord.slug);
@@ -6009,6 +6584,22 @@ function initInteractions() {
     refreshBtn.addEventListener("click", () => fetchAll(true));
   }
 
+  const periodToggle = $("overview-period-toggle");
+  if (periodToggle) {
+    periodToggle.addEventListener("click", (e) => {
+      const btn = e.target.closest(".curve-range-btn[data-period]");
+      if (!btn) return;
+      const nextPeriod = btn.dataset.period || "all";
+      if (nextPeriod === overviewPeriod) return;
+      overviewPeriod = nextPeriod;
+      equityHoverIdx = null;
+      periodToggle.querySelectorAll(".curve-range-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      refreshHistoryInBackground(true, cachedLive?.slug || null, Number(cachedLive?.fills_count || 0));
+    });
+  }
+
   const rangeToggle = $("equity-range-toggle");
   if (rangeToggle) {
     rangeToggle.addEventListener("click", (e) => {
@@ -6043,9 +6634,18 @@ function initInteractions() {
   const todayToggleBtn = $("history-today-toggle");
   if (todayToggleBtn) {
     todayToggleBtn.addEventListener("click", () => {
+      historyDateFilter = "";
       historyTodayOnly = !historyTodayOnly;
       todayToggleBtn.classList.toggle("active", historyTodayOnly);
       todayToggleBtn.setAttribute("aria-pressed", String(historyTodayOnly));
+      if (cachedHistory) renderHistoryTable(cachedHistory);
+    });
+  }
+
+  const dateChipBtn = $("history-date-chip");
+  if (dateChipBtn) {
+    dateChipBtn.addEventListener("click", () => {
+      historyDateFilter = "";
       if (cachedHistory) renderHistoryTable(cachedHistory);
     });
   }
@@ -6359,7 +6959,8 @@ function initInteractions() {
   });
 
   window.addEventListener("resize", () => {
-    if (currentPage === "overview" && cachedHistory) drawEquityCurve(cachedHistory);
+    if (currentPage === "overview" && cachedHistory) drawEquityCurve(getOverviewEffectiveHist(cachedHistory));
+    if (currentPage === "statement" && cachedHistory && stmtVizMode === "bar") drawStatementBarChart(getStatementItems(cachedHistory));
     if (currentPage === "market" && cachedLive) drawLivePriceChart(cachedLive);
     if (cachedModalWindow && !$("round-detail-modal")?.hidden) {
       drawModalHistoryChart(cachedModalWindow, cachedModalRecord);
@@ -6375,6 +6976,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCurrency();
   initNavigation();
   initInteractions();
+  initStatementInteractions();
   initEquityCurveInteractions();
   initLiveChartInteractions();
   const currBtn = $("currency-toggle-btn");

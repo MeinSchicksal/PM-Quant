@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.7">
+  <link rel="stylesheet" href="/static/style.css?v=3.6.8">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -43,12 +43,20 @@
           <span>实时工作区</span>
           <kbd class="nav-kbd" title="快捷键 2">2</kbd>
         </a>
+        <a class="nav-tab sidebar-link" data-tab="statement" href="#statement">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="17" rx="2"/>
+            <path d="M8 2v4M16 2v4M3 10h18M8 14h3m2 0h3M8 18h2"/>
+          </svg>
+          <span>收益账单</span>
+          <kbd class="nav-kbd" title="快捷键 3">3</kbd>
+        </a>
         <a class="nav-tab sidebar-link" data-tab="history" href="#history">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 8v4l2.5 2.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>
           </svg>
           <span>场次记录</span>
-          <kbd class="nav-kbd" title="快捷键 3">3</kbd>
+          <kbd class="nav-kbd" title="快捷键 4">4</kbd>
         </a>
       </nav>
     </div>
@@ -211,12 +219,27 @@
         </div>
       </section>
 
+      <!-- Overview Period Scope Bar (Beijing 00:00 Calendar Alignment; Account Equity Always Real) -->
+      <div class="overview-period-bar" aria-label="总览统计周期切换">
+        <div class="opb-left">
+          <span class="opb-label">统计口径</span>
+          <strong class="opb-active-text" id="overview-period-desc">全部累计 · 连续账本</strong>
+        </div>
+        <div class="curve-range-toggle opb-toggle" id="overview-period-toggle" role="group" aria-label="统计周期">
+          <button type="button" class="curve-range-btn" data-period="today">今日</button>
+          <button type="button" class="curve-range-btn" data-period="week">本周</button>
+          <button type="button" class="curve-range-btn" data-period="month">本月</button>
+          <button type="button" class="curve-range-btn" data-period="year">今年</button>
+          <button type="button" class="curve-range-btn active" data-period="all">全部</button>
+        </div>
+      </div>
+
       <!-- Row 2: Clean Asymmetric Hero Grid (Left: Core Ledger & Pace | Right: Equity Trajectory) -->
       <div class="overview-hero-grid">
         <!-- Card 1: Core Ledger & Earnings Velocity (Zero Nested Boxes) -->
-        <section class="panel pnl-hero-card" aria-label="累计已结算净收益与收益速率">
+        <section class="panel pnl-hero-card" aria-label="已结算净收益与收益速率">
           <div class="card-head">
-            <h2>累计净收益</h2>
+            <h2 id="hero-pnl-title">累计净收益</h2>
             <button id="currency-toggle-btn" class="currency-toggle-btn" type="button" data-active="USD" aria-label="切换美元或人民币显示" title="点击切换美元 / 人民币显示（切换时实时同步汇率）">
               <span class="curr-thumb" aria-hidden="true"></span>
               <span class="curr-opt is-active" data-curr="USD"><span>$</span><span>USD</span></span>
@@ -226,7 +249,7 @@
 
           <div class="pnl-primary-block">
             <strong class="hero-num" id="hero-total-pnl">+$0.00</strong>
-            <span class="roi-pill" id="hero-equity-roi-pill">总回报 <strong id="kpi-avail-sub">+0.00%</strong></span>
+            <span class="roi-pill" id="hero-equity-roi-pill"><span id="hero-roi-prefix">总回报</span> <strong id="kpi-avail-sub">+0.00%</strong></span>
           </div>
 
           <div class="winloss-bar-block">
@@ -787,7 +810,106 @@
     </section>
 
     <!-- ====================================================================
-         VIEW 3: HISTORY LEDGER (场次记录)
+         VIEW 3: PERIOD STATEMENT (收益账单：按日 / 周 / 月 / 年)
+         ==================================================================== -->
+    <section class="view-panel" id="view-statement" hidden>
+      <!-- Top Control & Granularity Header -->
+      <section class="panel stmt-header-panel" aria-label="收益账单周期维度">
+        <div class="bento-panel-head stmt-head">
+          <div>
+            <h2>周期收益账单</h2>
+            <span class="bento-panel-sub">按北京时间 00:00 自然日 / 周 / 月 / 年汇总 · 基于美元原账本只读统计</span>
+          </div>
+          <div class="curve-range-toggle stmt-gran-toggle" id="stmt-gran-toggle" role="group" aria-label="账单统计维度">
+            <button type="button" class="curve-range-btn active" data-gran="daily">按日</button>
+            <button type="button" class="curve-range-btn" data-gran="weekly">按周</button>
+            <button type="button" class="curve-range-btn" data-gran="monthly">按月</button>
+            <button type="button" class="curve-range-btn" data-gran="yearly">按年</button>
+          </div>
+        </div>
+
+        <div class="stmt-kpi-grid" aria-label="当前维度摘要">
+          <div class="stmt-kpi-cell">
+            <span class="skc-label" id="stmt-kpi-pnl-lbl">累计净盈亏</span>
+            <strong class="skc-val" id="stmt-kpi-pnl">$0.00</strong>
+            <span class="skc-sub" id="stmt-kpi-pnl-sub">0 场 · 胜率 --</span>
+          </div>
+          <div class="stmt-kpi-cell">
+            <span class="skc-label" id="stmt-kpi-winp-lbl">盈利天数占比</span>
+            <strong class="skc-val" id="stmt-kpi-winp">--</strong>
+            <span class="skc-sub" id="stmt-kpi-winp-sub">0 盈 / 0 亏</span>
+          </div>
+          <div class="stmt-kpi-cell">
+            <span class="skc-label" id="stmt-kpi-best-lbl">最佳单日</span>
+            <strong class="skc-val up" id="stmt-kpi-best">--</strong>
+            <span class="skc-sub" id="stmt-kpi-best-sub">--</span>
+          </div>
+          <div class="stmt-kpi-cell">
+            <span class="skc-label" id="stmt-kpi-worst-lbl">最差单日</span>
+            <strong class="skc-val down" id="stmt-kpi-worst">--</strong>
+            <span class="skc-sub" id="stmt-kpi-worst-sub">--</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Visual Chart / Calendar Panel -->
+      <section class="panel stmt-viz-panel" aria-label="盈亏柱状图与月度日历">
+        <div class="bento-panel-head stmt-viz-head">
+          <div class="stmt-viz-title-wrap">
+            <h2 id="stmt-viz-title">每日盈亏柱状图</h2>
+            <span class="stmt-hover-readout" id="stmt-hover-readout">悬停或点按柱体查看该期详情</span>
+          </div>
+          <div class="stmt-viz-controls">
+            <div class="stmt-cal-nav" id="stmt-cal-nav" hidden>
+              <button type="button" class="diff-step-btn" id="stmt-cal-prev" aria-label="上个月" title="上个月">‹</button>
+              <strong class="stmt-cal-month" id="stmt-cal-month-lbl">--</strong>
+              <button type="button" class="diff-step-btn" id="stmt-cal-next" aria-label="下个月" title="下个月">›</button>
+            </div>
+            <div class="curve-range-toggle stmt-viz-toggle" id="stmt-viz-toggle" role="group" aria-label="图表视图切换">
+              <button type="button" class="curve-range-btn active" data-viz="bar">柱状图</button>
+              <button type="button" class="curve-range-btn" data-viz="calendar">月历</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="stmt-bar-wrap" id="stmt-bar-wrap">
+          <canvas id="statement-bar-canvas" height="220"></canvas>
+        </div>
+
+        <div class="stmt-calendar-wrap" id="stmt-calendar-wrap" hidden>
+          <div class="stmt-cal-weekdays" aria-hidden="true">
+            <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+          </div>
+          <div class="stmt-cal-grid" id="stmt-cal-grid" role="grid" aria-label="月度每日盈亏日历"></div>
+        </div>
+      </section>
+
+      <!-- Flat Terminal Period Breakdown Table -->
+      <section class="panel stmt-table-panel" aria-label="周期账单明细表">
+        <div class="bento-panel-head">
+          <div>
+            <h2>账单明细</h2>
+            <span class="bento-panel-sub" id="stmt-table-sub">按日倒序排列 · 点击任意日期可跳转查看当日逐场记录</span>
+          </div>
+          <span class="curve-meta-pill" id="stmt-table-count">0 期</span>
+        </div>
+        <div class="stmt-table-head" id="stmt-table-head" aria-hidden="true">
+          <span>周期</span>
+          <span class="is-right">出手 (胜/负)</span>
+          <span class="is-right">胜率</span>
+          <span class="is-right">盈亏比 PF</span>
+          <span class="is-right">下注额</span>
+          <span class="is-right">收益率</span>
+          <span class="is-right">净盈亏</span>
+        </div>
+        <div class="stmt-table-body" id="stmt-table-body" role="list">
+          <div class="diff-empty-note">加载周期账单中...</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 4: HISTORY LEDGER (场次记录)
          ==================================================================== -->
     <section class="view-panel" id="view-history" hidden>
       <section class="panel section-panel table-panel history-table-card">
@@ -810,6 +932,7 @@
               <button type="button" class="filter-btn" id="filter-btn-flip" data-filter="flip">双边调仓</button>
             </div>
             <button type="button" class="filter-today-btn" id="history-today-toggle" aria-pressed="false" title="仅筛选今日 (北京时间 UTC+8) 场次">仅看今日</button>
+            <button type="button" class="filter-today-btn active" id="history-date-chip" hidden title="点击清除日期筛选"></button>
           </div>
         </div>
 
@@ -1164,6 +1287,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.7"></script>
+  <script src="/static/app.js?v=3.6.8"></script>
 </body>
 </html>

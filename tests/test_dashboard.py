@@ -768,6 +768,82 @@ class TestInvestorDashboard(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_period_overview_and_reports_beijing_midnight_alignment(self):
+        import datetime
+        import shutil
+        import tempfile
+        import web.server as ws
+
+        tz8 = datetime.timezone(datetime.timedelta(hours=8))
+        tmp = Path(tempfile.mkdtemp(prefix="pm_period_"))
+        try:
+            st = ws._new_ledger_state()
+            # Multi-day / cross-week / cross-month rows aligned to Beijing time:
+            # - 2026-10-31 23:55 (prior month): +10.00
+            # - 2026-11-28 23:50 (Sat, same ISO week as Sun 11-29): +15.00, plus 1 skipped round
+            # - 2026-11-29 00:05 (Sun, today after 00:00 BJT): -3.00
+            # - 2026-11-29 10:00 (Sun, today): +8.00
+            samples = [
+                (datetime.datetime(2026, 10, 31, 23, 55, tzinfo=tz8), True, 10.0, 20.0, "taker"),
+                (datetime.datetime(2026, 11, 28, 23, 50, tzinfo=tz8), True, 15.0, 30.0, "taker"),
+                (datetime.datetime(2026, 11, 28, 23, 55, tzinfo=tz8), False, 0.0, 0.0, ""),
+                (datetime.datetime(2026, 11, 29, 0, 5, tzinfo=tz8), True, -3.0, 10.0, "taker"),
+                (datetime.datetime(2026, 11, 29, 10, 0, tzinfo=tz8), True, 8.0, 12.0, "flip"),
+            ]
+            for dt, traded, pnl, cost, mode in samples:
+                ts = dt.timestamp()
+                row = {
+                    "slug": f"btc-updown-5m-{int(ts)}",
+                    "start": ts,
+                    "end": ts + 300.0,
+                    "traded": traded,
+                    "fills_count": 1 if traded else 0,
+                    "net_pnl": pnl,
+                    "total_cost": cost,
+                    "entry_mode": mode,
+                }
+                ws._ingest_summary_row(st, tmp, row, tz8, "2026-11-29")
+
+            agg = ws._finalize_ledger_agg(st, "2026-11-29")
+            dmap = agg["daily_map_all"]
+            reports = ws._build_period_reports(dmap, initial_capital=100.0)
+
+            # Conservation law: sum of daily == sum of weekly == sum of monthly == sum of yearly == total_pnl (+30.0)
+            self.assertAlmostEqual(sum(x["pnl"] for x in reports["daily"]), 30.0, places=4)
+            self.assertAlmostEqual(sum(x["pnl"] for x in reports["weekly"]), 30.0, places=4)
+            self.assertAlmostEqual(sum(x["pnl"] for x in reports["monthly"]), 30.0, places=4)
+            self.assertAlmostEqual(sum(x["pnl"] for x in reports["yearly"]), 30.0, places=4)
+            self.assertEqual(len(reports["daily"]), 3)
+            self.assertEqual(len(reports["monthly"]), 2)
+            self.assertEqual(len(reports["yearly"]), 1)
+
+            # Beijing 00:00 reset check for "today" (2026-11-29):
+            now_ts = datetime.datetime(2026, 11, 29, 12, 0, tzinfo=tz8).timestamp()
+            today_pack = ws._build_period_overview(dmap, agg["equity_curve_raw"], "today", now_ts, 100.0, tz8)
+            tm = today_pack["metrics"]
+            self.assertEqual(today_pack["period"], "today")
+            self.assertAlmostEqual(tm["total_pnl"], 5.0, places=4)  # -3.0 + 8.0
+            self.assertEqual(tm["traded_rounds"], 2)
+            self.assertEqual(tm["wins"], 1)
+            self.assertEqual(tm["losses"], 1)
+            # Start equity for today = 100 + 10 + 15 = 125.0 -> today ROI = 5 / 125 = +4.0%
+            self.assertAlmostEqual(tm["period_start_equity"], 125.0, places=4)
+            self.assertAlmostEqual(tm["roi_pct"], 4.0, places=2)
+            self.assertEqual(tm["execution_breakdown"]["flip"]["count"], 1)
+            self.assertAlmostEqual(tm["execution_breakdown"]["flip"]["pnl"], 8.0, places=4)
+            # Curve starts relative to 0 for today: [-3.0, +5.0]
+            self.assertEqual([pt["pnl"] for pt in tm["equity_curve"]], [-3.0, 5.0])
+
+            # Weekly check (Mon 11/23 ~ Sun 11/29 includes 11/28 +15 and 11/29 +5 = +20; start equity = 110)
+            wk_pack = ws._build_period_overview(dmap, agg["equity_curve_raw"], "week", now_ts, 100.0, tz8)
+            wm = wk_pack["metrics"]
+            self.assertAlmostEqual(wm["total_pnl"], 20.0, places=4)
+            self.assertEqual(wm["total_rounds"], 4)  # includes 1 skipped round on 11/28
+            self.assertEqual(wm["traded_rounds"], 3)
+            self.assertAlmostEqual(wm["period_start_equity"], 110.0, places=4)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

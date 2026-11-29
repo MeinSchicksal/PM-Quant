@@ -716,6 +716,17 @@ def _new_ledger_state() -> dict:
     }
 
 
+def _clone_daily_map(dmap: dict) -> dict:
+    out = {}
+    for k, v in dmap.items():
+        c = dict(v)
+        ex = v.get("exec")
+        if isinstance(ex, dict):
+            c["exec"] = {ek: dict(ev) for ek, ev in ex.items()}
+        out[k] = c
+    return out
+
+
 def _snapshot_ledger_state(st: dict) -> dict:
     """Create a deep-enough checkpoint snapshot (curve list copied by length marker, zero duplication)."""
     return {
@@ -743,7 +754,7 @@ def _snapshot_ledger_state(st: dict) -> dict:
         "brier_model_sum": st["brier_model_sum"],
         "brier_market_sum": st["brier_market_sum"],
         "brier_count": st["brier_count"],
-        "daily_map": {k: dict(v) for k, v in st["daily_map"].items()},
+        "daily_map": _clone_daily_map(st["daily_map"]),
         "first_start_ts": st["first_start_ts"],
         "last_end_ts": st["last_end_ts"],
         "exec_breakdown": {k: dict(v) for k, v in st["exec_breakdown"].items()},
@@ -779,7 +790,7 @@ def _restore_ledger_state(snap: dict, curve_list: list) -> dict:
         "brier_model_sum": snap["brier_model_sum"],
         "brier_market_sum": snap["brier_market_sum"],
         "brier_count": snap["brier_count"],
-        "daily_map": {k: dict(v) for k, v in snap["daily_map"].items()},
+        "daily_map": _clone_daily_map(snap["daily_map"]),
         "first_start_ts": snap["first_start_ts"],
         "last_end_ts": snap["last_end_ts"],
         "exec_breakdown": {k: dict(v) for k, v in snap["exec_breakdown"].items()},
@@ -810,7 +821,37 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
     fills_c = int(_num(w.get("fills_count")))
     st["total_fills"] += fills_c
     pnl = _num(w.get("net_pnl"))
+    cost_usd = _num(w.get("total_cost"))
     is_traded = bool(w.get("traded") or fills_c > 0 or abs(pnl) > 1e-9)
+
+    # Attribute each 5m window (e.g. 23:55~24:00) to its opening calendar day (`start`)
+    # so the 288th slot never bleeds across Beijing 00:00 into the next day.
+    ts_day = st_ts if st_ts > 0 else _num(w.get("end"))
+    day_k = datetime.datetime.fromtimestamp(ts_day, tz).strftime("%Y-%m-%d") if ts_day > 0 else today_cal
+    b_day = st["daily_map"].get(day_k)
+    if b_day is None:
+        b_day = {
+            "date": day_k,
+            "rounds": 0,
+            "traded": 0,
+            "wins": 0,
+            "losses": 0,
+            "fills": 0,
+            "pnl": 0.0,
+            "won": 0.0,
+            "lost": 0.0,
+            "turnover": 0.0,
+            "start_cum_pnl": round(st["running_pnl"], 4),
+            "end_cum_pnl": round(st["running_pnl"], 4),
+            "exec": {
+                "maker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+                "taker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+                "flip": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+            },
+        }
+        st["daily_map"][day_k] = b_day
+    b_day["rounds"] += 1
+    b_day["fills"] += fills_c
 
     raw_reg = w.get("regime") or "unlabeled"
     occ = st["occurrence"]
@@ -842,6 +883,14 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
                     eb["wins"] += 1
                 elif pnl < -1e-4:
                     eb["losses"] += 1
+            d_eb = b_day["exec"].get(eb_key)
+            if d_eb is not None:
+                d_eb["count"] += 1
+                d_eb["pnl"] = round(d_eb["pnl"] + pnl, 4)
+                if pnl > 1e-4:
+                    d_eb["wins"] += 1
+                elif pnl < -1e-4:
+                    d_eb["losses"] += 1
 
         st["count"] += 1
         cnt = st["count"]
@@ -853,7 +902,7 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
         dd_now = st["peak_pnl"] - rp
         if dd_now > st["max_drawdown"]:
             st["max_drawdown"] = dd_now
-        st["turnover"] += _num(w.get("total_cost"))
+        st["turnover"] += cost_usd
         if pnl > 1e-4:
             st["total_won"] += pnl
             st["wins"] += 1
@@ -872,14 +921,15 @@ def _ingest_summary_row(st: dict, ledger_dir: Path, w: dict, tz, today_cal: str)
         st["trend_sxx"] += x_val * x_val
         st["trend_sxy"] += x_val * rp_r
 
-        ts = _num(w.get("end", w.get("start")))
-        day_k = datetime.datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d") if ts > 0 else today_cal
-        b_day = st["daily_map"].setdefault(day_k, {"date": day_k, "pnl": 0.0, "traded": 0, "wins": 0, "losses": 0})
         b_day["pnl"] = round(b_day["pnl"] + pnl, 4)
         b_day["traded"] += 1
+        b_day["turnover"] = round(b_day["turnover"] + cost_usd, 4)
+        b_day["end_cum_pnl"] = rp_r
         if pnl > 1e-4:
+            b_day["won"] = round(b_day["won"] + pnl, 4)
             b_day["wins"] += 1
         elif pnl < -1e-4:
+            b_day["lost"] = round(b_day["lost"] + abs(pnl), 4)
             b_day["losses"] += 1
 
         reg = raw_reg if w.get("regime_source") == "entry_time" else "legacy"
@@ -941,8 +991,19 @@ def _finalize_ledger_agg(st: dict, today_cal: str) -> dict:
         bucket["sample_ok"] = n >= ATTRIBUTION_MIN_SAMPLES
 
     rev_recent = list(reversed(st["recent_buf"]))
-    daily_summary = [dict(st["daily_map"][k]) for k in sorted(st["daily_map"].keys(), reverse=True)[:14]]
-    today_bucket = dict(st["daily_map"].get(today_cal, {"pnl": 0.0, "traded": 0, "wins": 0, "losses": 0}))
+    daily_map_all = _clone_daily_map(st["daily_map"])
+    daily_summary = [
+        {
+            "date": daily_map_all[k]["date"],
+            "pnl": daily_map_all[k]["pnl"],
+            "traded": daily_map_all[k]["traded"],
+            "wins": daily_map_all[k]["wins"],
+            "losses": daily_map_all[k]["losses"],
+        }
+        for k in sorted(daily_map_all.keys(), reverse=True)
+        if daily_map_all[k].get("traded", 0) > 0
+    ][:14]
+    today_bucket = dict(daily_map_all.get(today_cal, {"pnl": 0.0, "traded": 0, "wins": 0, "losses": 0}))
     base_rounds_50 = [_public_round(w, {}) for w in rev_recent[:50]]
 
     trend_slope = 0.0
@@ -984,6 +1045,7 @@ def _finalize_ledger_agg(st: dict, today_cal: str) -> dict:
         "rev_recent": rev_recent,
         "base_rounds_50": base_rounds_50,
         "daily_summary": daily_summary,
+        "daily_map_all": daily_map_all,
         "today_bucket": today_bucket,
         "equity_curve_raw": st["equity_curve_raw"],
         "brier_count": bc,
@@ -1180,6 +1242,316 @@ def _build_curve_view(curve_raw: list, curve_range: str, now_ts: float) -> tuple
         for idx, st_t, cum_p, r_p in pts
     ]
     return rng, compact, round(rng_peak, 4), round(rng_dd, 4), round(base_pnl, 4)
+
+
+def _period_calendar_bounds(period: str, now_ts: float, tz) -> tuple:
+    """Return (norm_period, label, start_day_str, start_ts) strictly aligned to Beijing 00:00."""
+    p = str(period or "all").strip().lower()
+    if p not in ("today", "week", "month", "year", "all"):
+        p = "all"
+    now_dt = datetime.datetime.fromtimestamp(float(now_ts), tz)
+    day0 = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if p == "today":
+        return "today", f"今日 ({day0.strftime('%m/%d')})", day0.strftime("%Y-%m-%d"), day0.timestamp()
+    if p == "week":
+        mon = day0 - datetime.timedelta(days=day0.weekday())
+        sun = mon + datetime.timedelta(days=6)
+        return "week", f"本周 ({mon.strftime('%m/%d')}~{sun.strftime('%m/%d')})", mon.strftime("%Y-%m-%d"), mon.timestamp()
+    if p == "month":
+        m1 = day0.replace(day=1)
+        return "month", f"本月 ({m1.strftime('%Y-%m')})", m1.strftime("%Y-%m-%d"), m1.timestamp()
+    if p == "year":
+        y1 = day0.replace(month=1, day=1)
+        return "year", f"今年 ({y1.strftime('%Y')}年)", y1.strftime("%Y-%m-%d"), y1.timestamp()
+    return "all", "全部累计", "", 0.0
+
+
+def _build_period_reports(daily_map_all: dict, initial_capital: float) -> dict:
+    """Aggregate read-only USD daily/weekly/monthly/yearly statements from incremental daily_map."""
+    if not daily_map_all:
+        return {"daily": [], "weekly": [], "monthly": [], "yearly": []}
+
+    ordered_keys = sorted(daily_map_all.keys())
+    running_cum = 0.0
+    daily_list = []
+
+    wk_buckets = OrderedDict()
+    mo_buckets = OrderedDict()
+    yr_buckets = OrderedDict()
+
+    def _init_bucket(key: str, label: str, full_label: str, start_eq: float) -> dict:
+        return {
+            "key": key,
+            "label": label,
+            "full_label": full_label,
+            "rounds": 0,
+            "traded": 0,
+            "wins": 0,
+            "losses": 0,
+            "fills": 0,
+            "pnl": 0.0,
+            "won": 0.0,
+            "lost": 0.0,
+            "turnover": 0.0,
+            "days_total": 0,
+            "days_profit": 0,
+            "days_loss": 0,
+            "start_equity": round(start_eq, 4),
+            "end_equity": round(start_eq, 4),
+        }
+
+    def _finalize_item(b: dict) -> dict:
+        pnl_v = round(b["pnl"], 4)
+        won_v = round(b["won"], 4)
+        lost_v = round(b["lost"], 4)
+        turn_v = round(b["turnover"], 4)
+        dec = b["wins"] + b["losses"]
+        wr = round((b["wins"] / dec) * 100.0, 1) if dec > 0 else 0.0
+        pf = round(won_v / lost_v, 2) if lost_v > 1e-6 else (99.9 if won_v > 1e-6 else 0.0)
+        st_eq = max(1e-6, float(b["start_equity"] or initial_capital))
+        roi = round((pnl_v / st_eq) * 100.0, 2)
+        t_roi = round((pnl_v / turn_v) * 100.0, 2) if turn_v > 1e-4 else 0.0
+        out = dict(b)
+        out["pnl"] = pnl_v
+        out["won"] = won_v
+        out["lost"] = lost_v
+        out["turnover"] = turn_v
+        out["win_rate"] = wr
+        out["pf"] = pf
+        out["roi_pct"] = roi
+        out["turnover_roi_pct"] = t_roi
+        return out
+
+    for dk in ordered_keys:
+        d = daily_map_all[dk]
+        try:
+            dt = datetime.date.fromisoformat(dk)
+        except ValueError:
+            continue
+        start_eq = max(1.0, initial_capital + running_cum)
+        d_pnl = float(d.get("pnl", 0.0) or 0.0)
+        d_won = float(d.get("won", 0.0) or 0.0)
+        d_lost = float(d.get("lost", 0.0) or 0.0)
+        d_turn = float(d.get("turnover", 0.0) or 0.0)
+        d_rounds = int(d.get("rounds", 0) or 0)
+        d_traded = int(d.get("traded", 0) or 0)
+        d_wins = int(d.get("wins", 0) or 0)
+        d_losses = int(d.get("losses", 0) or 0)
+        d_fills = int(d.get("fills", 0) or 0)
+        running_cum += d_pnl
+        end_eq = max(0.0, initial_capital + running_cum)
+
+        d_item = _init_bucket(dk, dt.strftime("%m/%d"), dk, start_eq)
+        d_item.update({
+            "rounds": d_rounds,
+            "traded": d_traded,
+            "wins": d_wins,
+            "losses": d_losses,
+            "fills": d_fills,
+            "pnl": d_pnl,
+            "won": d_won,
+            "lost": d_lost,
+            "turnover": d_turn,
+            "days_total": 1,
+            "days_profit": 1 if d_pnl > 1e-4 else 0,
+            "days_loss": 1 if d_pnl < -1e-4 else 0,
+            "end_equity": round(end_eq, 4),
+        })
+        daily_list.append(_finalize_item(d_item))
+
+        # Weekly (ISO week Mon-Sun)
+        iso_y, iso_w, _ = dt.isocalendar()
+        mon = dt - datetime.timedelta(days=dt.weekday())
+        sun = mon + datetime.timedelta(days=6)
+        wk_k = f"{iso_y}-W{iso_w:02d}"
+        wb = wk_buckets.get(wk_k)
+        if wb is None:
+            wb = _init_bucket(
+                wk_k,
+                f"{mon.strftime('%m/%d')}~{sun.strftime('%m/%d')}",
+                f"{iso_y} 第{iso_w}周 ({mon.strftime('%m/%d')}~{sun.strftime('%m/%d')})",
+                start_eq,
+            )
+            wk_buckets[wk_k] = wb
+
+        # Monthly (YYYY-MM)
+        mo_k = dt.strftime("%Y-%m")
+        mb = mo_buckets.get(mo_k)
+        if mb is None:
+            mb = _init_bucket(mo_k, dt.strftime("%Y-%m"), f"{dt.year}年{dt.month}月", start_eq)
+            mo_buckets[mo_k] = mb
+
+        # Yearly (YYYY)
+        yr_k = str(dt.year)
+        yb = yr_buckets.get(yr_k)
+        if yb is None:
+            yb = _init_bucket(yr_k, f"{dt.year}年", f"{dt.year}年", start_eq)
+            yr_buckets[yr_k] = yb
+
+        for grp in (wb, mb, yb):
+            grp["rounds"] += d_rounds
+            grp["traded"] += d_traded
+            grp["wins"] += d_wins
+            grp["losses"] += d_losses
+            grp["fills"] += d_fills
+            grp["pnl"] += d_pnl
+            grp["won"] += d_won
+            grp["lost"] += d_lost
+            grp["turnover"] += d_turn
+            grp["days_total"] += 1
+            if d_pnl > 1e-4:
+                grp["days_profit"] += 1
+            elif d_pnl < -1e-4:
+                grp["days_loss"] += 1
+            grp["end_equity"] = round(end_eq, 4)
+
+    return {
+        "daily": daily_list,
+        "weekly": [_finalize_item(v) for v in wk_buckets.values()],
+        "monthly": [_finalize_item(v) for v in mo_buckets.values()],
+        "yearly": [_finalize_item(v) for v in yr_buckets.values()],
+    }
+
+
+def _build_period_overview(
+    daily_map_all: dict,
+    curve_raw: list,
+    period: str,
+    now_ts: float,
+    initial_capital: float,
+    tz,
+) -> dict:
+    """Compute exact Beijing-calendar-aligned metrics & equity curve for today/week/month/year."""
+    p_key, p_label, start_day_str, start_ts = _period_calendar_bounds(period, now_ts, tz)
+    if p_key == "all":
+        return {"period": "all", "period_label": p_label, "metrics": None}
+
+    # Sum exact USD metrics from daily_map_all for day_k >= start_day_str
+    prior_pnl = 0.0
+    p_rounds = 0
+    p_traded = 0
+    p_wins = 0
+    p_losses = 0
+    p_fills = 0
+    p_pnl = 0.0
+    p_won = 0.0
+    p_lost = 0.0
+    p_turn = 0.0
+    p_exec = {
+        "maker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+        "taker": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+        "flip": {"count": 0, "wins": 0, "losses": 0, "pnl": 0.0},
+    }
+
+    for dk in sorted(daily_map_all.keys()):
+        d = daily_map_all[dk]
+        if dk < start_day_str:
+            prior_pnl += float(d.get("pnl", 0.0) or 0.0)
+            continue
+        p_rounds += int(d.get("rounds", 0) or 0)
+        p_traded += int(d.get("traded", 0) or 0)
+        p_wins += int(d.get("wins", 0) or 0)
+        p_losses += int(d.get("losses", 0) or 0)
+        p_fills += int(d.get("fills", 0) or 0)
+        p_pnl += float(d.get("pnl", 0.0) or 0.0)
+        p_won += float(d.get("won", 0.0) or 0.0)
+        p_lost += float(d.get("lost", 0.0) or 0.0)
+        p_turn += float(d.get("turnover", 0.0) or 0.0)
+        d_ex = d.get("exec") or {}
+        for ek in ("maker", "taker", "flip"):
+            sv = d_ex.get(ek) or {}
+            p_exec[ek]["count"] += int(sv.get("count", 0) or 0)
+            p_exec[ek]["wins"] += int(sv.get("wins", 0) or 0)
+            p_exec[ek]["losses"] += int(sv.get("losses", 0) or 0)
+            p_exec[ek]["pnl"] = round(p_exec[ek]["pnl"] + float(sv.get("pnl", 0.0) or 0.0), 4)
+
+    p_flats = max(0, p_traded - p_wins - p_losses)
+    dec = p_wins + p_losses
+    win_rate = round((p_wins / dec) * 100.0, 1) if dec > 0 else 0.0
+    start_equity = round(max(1.0, initial_capital + prior_pnl), 4)
+    roi_pct = round((p_pnl / start_equity) * 100.0, 2)
+    turnover_roi_pct = round((p_pnl / p_turn) * 100.0, 2) if p_turn > 1e-4 else 0.0
+
+    # Slice curve_raw strictly from period start_ts (Beijing 00:00)
+    sliced = [pt for pt in (curve_raw or []) if float(pt[1] or 0.0) >= start_ts]
+    base_pnl = round(prior_pnl, 4)
+    if sliced:
+        first_idx = int(sliced[0][0])
+        if first_idx > 1 and (first_idx - 2) < len(curve_raw):
+            base_pnl = float(curve_raw[first_idx - 2][2])
+        else:
+            base_pnl = float(sliced[0][2]) - float(sliced[0][3])
+
+    p_peak = 0.0
+    p_dd = 0.0
+    for _, _, cum_p, _ in sliced:
+        rel_p = cum_p - base_pnl
+        if rel_p > p_peak:
+            p_peak = rel_p
+        dd_v = p_peak - rel_p
+        if dd_v > p_dd:
+            p_dd = dd_v
+
+    pts = _downsample_curve(sliced, max_points=600)
+    compact = [
+        {
+            "idx": idx,
+            "slug": f"btc-updown-5m-{int(st_t)}" if st_t > 0 else "",
+            "pnl": round(cum_p - base_pnl, 4),
+            "cum_pnl_total": cum_p,
+            "round_pnl": r_p,
+            "start": st_t,
+        }
+        for idx, st_t, cum_p, r_p in pts
+    ]
+
+    exec_out = {}
+    for ek, ev in p_exec.items():
+        ec = ev["count"]
+        ew = ev["wins"]
+        el = ev["losses"]
+        edec = ew + el
+        exec_out[ek] = {
+            "count": ec,
+            "wins": ew,
+            "losses": el,
+            "win_rate": round((ew / edec) * 100.0, 1) if edec > 0 else 0.0,
+            "pnl": round(ev["pnl"], 4),
+            "avg_pnl": round(ev["pnl"] / ec, 4) if ec > 0 else 0.0,
+        }
+
+    return {
+        "period": p_key,
+        "period_label": p_label,
+        "metrics": {
+            "period": p_key,
+            "period_label": p_label,
+            "start_date": start_day_str,
+            "start_ts": int(start_ts),
+            "period_start_equity": start_equity,
+            "total_pnl": round(p_pnl, 4),
+            "total_won": round(p_won, 4),
+            "total_lost": round(p_lost, 4),
+            "roi_pct": roi_pct,
+            "turnover": round(p_turn, 4),
+            "turnover_roi_pct": turnover_roi_pct,
+            "total_rounds": p_rounds,
+            "traded_rounds": p_traded,
+            "wins": p_wins,
+            "losses": p_losses,
+            "flats": p_flats,
+            "win_rate": win_rate,
+            "avg_pnl": round(p_pnl / p_traded, 4) if p_traded else 0.0,
+            "avg_win": round(p_won / p_wins, 4) if p_wins else 0.0,
+            "avg_loss": round(p_lost / p_losses, 4) if p_losses else 0.0,
+            "total_fills": p_fills,
+            "execution_breakdown": exec_out,
+            "equity_curve": compact,
+            "curve_peak_pnl": round(p_peak, 4),
+            "curve_max_drawdown": round(p_dd, 4),
+            "curve_base_pnl": round(base_pnl, 4),
+        },
+    }
 
 
 _ROUND_DIFF_CACHE = OrderedDict()
@@ -1464,11 +1836,12 @@ def _build_market_difficulty_24h(recent_rows: list, anchor_ts: float, tz, ledger
     }
 
 
-def _match_record_filter(rec: dict, ledger_dir: Path, flt: str, today_only: bool, today_cal: str, tz) -> bool:
-    if today_only and today_cal:
-        ts = _num(rec.get("end", rec.get("start")))
+def _match_record_filter(rec: dict, ledger_dir: Path, flt: str, today_only: bool, today_cal: str, tz, date_filter: str = "") -> bool:
+    target_day = date_filter or (today_cal if today_only else "")
+    if target_day:
+        ts = _num(rec.get("start")) or _num(rec.get("end"))
         day_k = datetime.datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d") if ts > 0 else ""
-        if day_k != today_cal:
+        if day_k != target_day:
             return False
     if flt == "all":
         return True
@@ -1503,6 +1876,7 @@ def _read_records_page_reverse(
     flt: str = "all",
     today_only: bool = False,
     today_cal: str = "",
+    date_filter: str = "",
 ) -> dict:
     """Stream summary.jsonl backwards in 256KB chunks to serve arbitrary pages across 100k+ rounds in O(1) RAM."""
     tz = _display_tz()
@@ -1536,7 +1910,7 @@ def _read_records_page_reverse(
                         continue
                     if not isinstance(rec, dict) or str(rec.get("slug", "")).startswith("test_"):
                         continue
-                    if not _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz):
+                    if not _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz, date_filter=date_filter):
                         continue
                     if skipped < offset:
                         skipped += 1
@@ -1555,7 +1929,7 @@ def _read_records_page_reverse(
                 try:
                     rec = json.loads(leftover.decode("utf-8"))
                     if isinstance(rec, dict) and not str(rec.get("slug", "")).startswith("test_"):
-                        if _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz):
+                        if _match_record_filter(rec, ledger_dir, flt, today_only, today_cal, tz, date_filter=date_filter):
                             if skipped >= offset:
                                 if len(matched) < limit:
                                     if not rec.get("entry_mode"):
@@ -2221,6 +2595,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             if flt not in ("all", "traded", "win", "loss", "taker", "maker", "flip"):
                 flt = "all"
             today_only = qs.get("today_only", ["0"])[0] in ("1", "true", "yes")
+            date_filter = str(qs.get("date", [""])[0] or "").strip()
+            if date_filter and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_filter):
+                date_filter = ""
             today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")
             summary_file = ledger_dir / "summary.jsonl"
             page = _read_records_page_reverse(
@@ -2231,10 +2608,12 @@ class QuantHandler(BaseHTTPRequestHandler):
                 flt=flt,
                 today_only=today_only,
                 today_cal=today_cal,
+                date_filter=date_filter,
             )
             page["batch_id"] = target_batch
             page["filter"] = flt
             page["today_only"] = today_only
+            page["date"] = date_filter
             page["today_date"] = today_cal
             self.send_json(page)
         elif path == "/api/history":
@@ -2256,6 +2635,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             curve_range = str(qs.get("curve_range", ["all"])[0] or "all").strip().lower()
             if curve_range not in ("all", "24h", "7d", "30d"):
                 curve_range = "all"
+            period = str(qs.get("period", ["all"])[0] or "all").strip().lower()
+            if period not in ("all", "today", "week", "month", "year"):
+                period = "all"
             summary_file = ledger_dir / "summary.jsonl"
             try:
                 st = summary_file.stat()
@@ -2298,7 +2680,7 @@ class QuantHandler(BaseHTTPRequestHandler):
             now_ref_ts = time.time()
             range_time_bucket = int(now_ref_ts // 60) if curve_range != "all" else int(now_ref_ts // 300)
             hist_cache_key = (
-                target_batch, include_details, record_limit, curve_range, range_time_bucket,
+                target_batch, include_details, record_limit, curve_range, period, range_time_bucket,
                 sum_sig, active_sig, available_batches, today_cal, feats_sig,
             )
             if not include_details:
@@ -2363,6 +2745,11 @@ class QuantHandler(BaseHTTPRequestHandler):
             win_rate = round((wins / decisive) * 100.0, 1) if decisive else 0.0
 
             INITIAL_CAPITAL = float(config.PARAMS.get("INITIAL_CAPITAL_USD", 100.0))
+            daily_map_all = agg.get("daily_map_all") or {}
+            period_reports = _build_period_reports(daily_map_all, INITIAL_CAPITAL)
+            period_pack = _build_period_overview(
+                daily_map_all, agg["equity_curve_raw"], period, now_ref_ts, INITIAL_CAPITAL, _display_tz()
+            )
             available_capital = round(INITIAL_CAPITAL + total_pnl, 4)
             roi_pct = round((total_pnl / INITIAL_CAPITAL) * 100.0, 2)
             turnover_roi_pct = round((total_pnl / turnover) * 100.0, 2) if turnover > 1e-4 else 0.0
@@ -2453,6 +2840,10 @@ class QuantHandler(BaseHTTPRequestHandler):
                 "pnl_trend": agg.get("pnl_trend", "pending"),
                 "trend_slope": agg.get("trend_slope", 0.0),
                 "market_difficulty_24h": market_difficulty_24h,
+                "period": period_pack["period"],
+                "period_label": period_pack["period_label"],
+                "period_metrics": period_pack["metrics"],
+                "period_reports": period_reports,
             }
             raw_bytes = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
             gz_bytes = gzip.compress(raw_bytes, compresslevel=5) if len(raw_bytes) > 1024 else None
