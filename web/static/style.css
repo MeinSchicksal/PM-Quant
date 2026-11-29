@@ -8036,6 +8036,15 @@ html[data-theme="dark"] .prob-teal {
     justify-content: space-between;
     width: 100%;
   }
+  .diff-day-toggle {
+    width: auto;
+    display: inline-flex;
+    height: 32px;
+    padding: 2.5px;
+  }
+  .diff-day-toggle .curve-range-btn {
+    padding: 0 10px;
+  }
   .diff-head-controls .curve-head-divider {
     display: none;
   }
@@ -8580,27 +8589,58 @@ html[data-theme="dark"] .prob-teal {
   .stmt-viz-controls {
     justify-content: space-between;
     width: 100%;
+    gap: 8px;
+  }
+  .stmt-cal-nav {
+    gap: 6px;
+  }
+  .stmt-cal-month {
+    min-width: auto;
+    font-size: 13px;
+  }
+  .stmt-viz-toggle {
+    width: auto;
+    display: inline-flex;
+    height: 32px;
+    padding: 2.5px;
+    flex-shrink: 0;
+  }
+  .stmt-viz-toggle .curve-range-btn {
+    padding: 0 12px;
+    font-size: 12px;
   }
   .stmt-bar-wrap {
     height: 196px;
   }
   .stmt-cal-weekdays,
   .stmt-cal-grid {
-    gap: 4px;
+    gap: 3px;
+  }
+  .stmt-cal-weekdays {
+    font-size: 12px;
   }
   .stmt-cal-cell {
-    min-height: 52px;
-    padding: 5px 4px;
+    min-height: 58px;
+    padding: 6px 2px;
     align-items: center;
+    justify-content: center;
+    gap: 4px;
     text-align: center;
-    border-radius: 6px;
+    border-radius: 7px;
+    overflow: hidden;
   }
   .scc-day {
-    font-size: 10px;
+    font-size: 12px;
+    color: var(--ink-secondary);
   }
   .scc-pnl {
-    font-size: 10px;
-    letter-spacing: -0.03em;
+    font-size: clamp(10.5px, 2.9vw, 12px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    max-width: 100%;
+  }
+  .scc-none {
+    font-size: 11px;
   }
   .scc-wl {
     display: none;
