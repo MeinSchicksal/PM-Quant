@@ -854,7 +854,7 @@ class TestInvestorDashboard(unittest.TestCase):
 
         st_ts = 1796000000.0
         # 1. Monotonic smooth round where market maker prices spot tightly (ZERO positive mispricing edge):
-        #    spot only nudges +1.5..+3.5 bps while market already prices Up at 0.62..0.88 -> MUST NOT be "easy" (<3.5)!
+        #    zero actionable entry opportunity -> must land in "headwind / 偏难" (5.5..7.4) rather than easy/neutral!
         ph_no_edge = [
             {
                 "t": st_ts + s,
@@ -867,8 +867,8 @@ class TestInvestorDashboard(unittest.TestCase):
         self.assertIsNotNone(r_no_edge)
         self.assertEqual(r_no_edge["algo_v"], DIFFICULTY_ALGO_VERSION)
         self.assertEqual(r_no_edge["win_edge_s"], 0)
-        self.assertGreaterEqual(r_no_edge["score"], 3.5)
-        self.assertLess(r_no_edge["score"], 5.5)
+        self.assertGreaterEqual(r_no_edge["score"], 5.5)
+        self.assertLess(r_no_edge["score"], 7.5)
         self.assertEqual(r_no_edge["pattern"], "无明显错价")
 
         # 2. Clean monotonic round WITH genuine lagging book mispricing (spot +12..+18 bps while Up asks 0.54..0.64):
