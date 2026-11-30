@@ -179,6 +179,8 @@ let stmtGranularity = "daily"; // "daily" | "weekly" | "monthly" | "yearly"
 let stmtVizMode = "bar"; // "bar" | "calendar"
 let stmtCalYear = null;
 let stmtCalMonth = null; // 1..12
+let stmtCalPopoverOpen = false;
+let stmtCalPopYear = null;
 let stmtBarGeom = null;
 let stmtHoverIdx = null;
 let historyDateFilter = ""; // "" or "YYYY-MM-DD"
@@ -2799,59 +2801,170 @@ function drawStatementBarChart(items) {
   stmtBarGeom = { bars: barsMeta, padL, plotW };
 }
 
+function _stmtGetTodayYM() {
+  const parts = String(getTodayBjtDate() || "").split("-");
+  return {
+    y: Number(parts[0]) || new Date().getFullYear(),
+    m: Number(parts[1]) || (new Date().getMonth() + 1),
+  };
+}
+
+function closeStatementCalPopover() {
+  stmtCalPopoverOpen = false;
+  const pop = $("stmt-cal-popover");
+  const btn = $("stmt-cal-picker-btn");
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function renderStatementCalPopover(dailyItems) {
+  const pop = $("stmt-cal-popover");
+  const yrLbl = $("stmt-pop-year-lbl");
+  const grid = $("stmt-pop-months");
+  const latestBtn = $("stmt-pop-latest");
+  const btn = $("stmt-cal-picker-btn");
+  if (!pop || !grid) return;
+
+  pop.hidden = !stmtCalPopoverOpen;
+  if (btn) btn.setAttribute("aria-expanded", stmtCalPopoverOpen ? "true" : "false");
+  if (!stmtCalPopoverOpen) return;
+
+  const todayYM = _stmtGetTodayYM();
+  if (stmtCalPopYear === null) stmtCalPopYear = stmtCalYear || todayYM.y;
+  if (yrLbl) yrLbl.textContent = `${stmtCalPopYear}年`;
+
+  // Aggregate monthly PnL & traded counts for dot indicators
+  const byYM = {};
+  let latestActiveYM = null;
+  (dailyItems || []).forEach((it) => {
+    const key = String(it.key || "");
+    const ym = key.slice(0, 7);
+    if (!ym || ym.length !== 7) return;
+    const tr = Number(it.traded || 0);
+    if (tr <= 0 && Math.abs(Number(it.pnl || 0)) <= 1e-6) return;
+    if (!byYM[ym]) byYM[ym] = { traded: 0, pnl: 0, days: 0 };
+    byYM[ym].traded += tr;
+    byYM[ym].pnl += Number(it.pnl || 0);
+    byYM[ym].days += 1;
+    if (!latestActiveYM || ym > latestActiveYM) latestActiveYM = ym;
+  });
+
+  if (latestBtn) {
+    const curSelYM = `${stmtCalYear}-${String(stmtCalMonth).padStart(2, "0")}`;
+    latestBtn.hidden = !latestActiveYM || latestActiveYM === curSelYM;
+    if (latestActiveYM) {
+      latestBtn.dataset.pickYm = latestActiveYM;
+    }
+  }
+
+  let html = "";
+  for (let m = 1; m <= 12; m++) {
+    const ym = `${stmtCalPopYear}-${String(m).padStart(2, "0")}`;
+    const info = byYM[ym];
+    const isSel = (stmtCalPopYear === stmtCalYear && m === stmtCalMonth);
+    const isCur = (stmtCalPopYear === todayYM.y && m === todayYM.m);
+    const dotCls = info ? (info.pnl > 1e-4 ? "is-pos" : (info.pnl < -1e-4 ? "is-neg" : "is-flat")) : "";
+    const tip = info
+      ? `${stmtCalPopYear}年${m}月 · ${info.days} 天有成交 (${info.traded} 场) · 净盈亏 ${fmtMoney(info.pnl, true)}`
+      : `${stmtCalPopYear}年${m}月 · 暂无成交`;
+    html += `
+      <button type="button" class="scp-month-btn${isSel ? " is-selected" : ""}${isCur ? " is-current" : ""}${info ? " has-data" : ""}" data-pick-ym="${ym}" title="${escapeHtml(tip)}" role="gridcell">
+        <span>${m}月</span>
+        ${info ? `<i class="scp-dot ${dotCls}" aria-hidden="true"></i>` : ""}
+      </button>
+    `;
+  }
+  setHtmlIfChanged(grid, html);
+}
+
 function renderStatementCalendar(dailyItems) {
   const grid = $("stmt-cal-grid");
   const monthLbl = $("stmt-cal-month-lbl");
+  const todayBtn = $("stmt-cal-today");
   if (!grid) return;
 
   const byDate = {};
   (dailyItems || []).forEach((it) => { byDate[it.key] = it; });
 
+  const todayYM = _stmtGetTodayYM();
   if (stmtCalYear === null || stmtCalMonth === null) {
     const latestKey = (dailyItems && dailyItems.length > 0) ? dailyItems[dailyItems.length - 1].key : getTodayBjtDate();
     const parts = String(latestKey || "").split("-");
-    stmtCalYear = Number(parts[0]) || new Date().getFullYear();
-    stmtCalMonth = Number(parts[1]) || (new Date().getMonth() + 1);
+    stmtCalYear = Number(parts[0]) || todayYM.y;
+    stmtCalMonth = Number(parts[1]) || todayYM.m;
   }
 
   if (monthLbl) {
     monthLbl.textContent = `${stmtCalYear}年${String(stmtCalMonth).padStart(2, "0")}月`;
+  }
+  if (todayBtn) {
+    todayBtn.hidden = (stmtCalYear === todayYM.y && stmtCalMonth === todayYM.m);
   }
 
   const firstDay = new Date(Date.UTC(stmtCalYear, stmtCalMonth - 1, 1));
   const daysInMonth = new Date(Date.UTC(stmtCalYear, stmtCalMonth, 0)).getUTCDate();
   // Monday=0 .. Sunday=6
   const leadEmpty = (firstDay.getUTCDay() + 6) % 7;
+  const totalCells = Math.ceil((leadEmpty + daysInMonth) / 7) * 7;
+  const trailEmpty = totalCells - leadEmpty - daysInMonth;
+
+  const prevY = stmtCalMonth === 1 ? stmtCalYear - 1 : stmtCalYear;
+  const prevM = stmtCalMonth === 1 ? 12 : stmtCalMonth - 1;
+  const prevDays = new Date(Date.UTC(stmtCalYear, stmtCalMonth - 1, 0)).getUTCDate();
+
+  const nextY = stmtCalMonth === 12 ? stmtCalYear + 1 : stmtCalYear;
+  const nextM = stmtCalMonth === 12 ? 1 : stmtCalMonth + 1;
+
   const todayStr = getTodayBjtDate();
 
-  let html = "";
-  for (let i = 0; i < leadEmpty; i++) {
-    html += `<div class="stmt-cal-cell is-pad" aria-hidden="true"></div>`;
-  }
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dk = `${stmtCalYear}-${String(stmtCalMonth).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const renderCell = (y, m, d, isOther, showMonthTag) => {
+    const ym = `${y}-${String(m).padStart(2, "0")}`;
+    const dk = `${ym}-${String(d).padStart(2, "0")}`;
     const item = byDate[dk];
     const isToday = dk === todayStr;
+    const dayLabel = showMonthTag ? `${m}/${d}` : String(d);
+    const otherCls = isOther ? " is-other-month" : "";
+    const todayCls = isToday ? " is-today" : "";
     if (item && item.traded > 0) {
       const cls = item.pnl > 1e-4 ? "is-pos" : (item.pnl < -1e-4 ? "is-neg" : "is-flat");
       const tip = `${dk} · 净盈亏 ${fmtMoney(item.pnl, true)} (下注回报 ${_stmtBetRoiTxt(item)}) · ${item.wins}胜${item.losses}负`;
-      html += `
-        <button type="button" class="stmt-cal-cell ${cls}${isToday ? " is-today" : ""}" data-jump-date="${dk}" title="${escapeHtml(tip)}" role="gridcell">
-          <span class="scc-day">${d}</span>
+      return `
+        <button type="button" class="stmt-cal-cell ${cls}${otherCls}${todayCls}" data-jump-date="${dk}" title="${escapeHtml(tip)}" role="gridcell">
+          <span class="scc-day">${dayLabel}</span>
           <strong class="scc-pnl">${fmtMoney(item.pnl, true)}</strong>
           <span class="scc-wl">${item.wins}胜${item.losses}负</span>
         </button>
       `;
-    } else {
-      html += `
-        <div class="stmt-cal-cell is-empty${isToday ? " is-today" : ""}" role="gridcell">
-          <span class="scc-day">${d}</span>
+    }
+    if (isOther) {
+      return `
+        <button type="button" class="stmt-cal-cell is-empty is-other-month${todayCls}" data-cal-nav-ym="${ym}" title="切换到 ${y}年${m}月" role="gridcell">
+          <span class="scc-day">${dayLabel}</span>
           <span class="scc-none">--</span>
-        </div>
+        </button>
       `;
     }
+    return `
+      <div class="stmt-cal-cell is-empty${todayCls}" role="gridcell">
+        <span class="scc-day">${dayLabel}</span>
+        <span class="scc-none">--</span>
+      </div>
+    `;
+  };
+
+  let html = "";
+  for (let i = 0; i < leadEmpty; i++) {
+    const d = prevDays - leadEmpty + 1 + i;
+    html += renderCell(prevY, prevM, d, true, i === 0);
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    html += renderCell(stmtCalYear, stmtCalMonth, d, false, false);
+  }
+  for (let d = 1; d <= trailEmpty; d++) {
+    html += renderCell(nextY, nextM, d, true, d === 1);
   }
   setHtmlIfChanged(grid, html);
+  renderStatementCalPopover(dailyItems);
 }
 
 function renderStatementView(hist) {
@@ -2872,6 +2985,7 @@ function renderStatementView(hist) {
   // Calendar toggle only available in daily granularity
   const canCal = stmtGranularity === "daily";
   if (!canCal && stmtVizMode === "calendar") stmtVizMode = "bar";
+  if (!canCal || stmtVizMode !== "calendar") closeStatementCalPopover();
   if ($("stmt-viz-toggle")) {
     $("stmt-viz-toggle").hidden = !canCal;
     $("stmt-viz-toggle").querySelectorAll("[data-viz]").forEach((b) => {
@@ -3033,6 +3147,68 @@ function initStatementInteractions() {
       if (nextV && nextV !== stmtVizMode) {
         stmtVizMode = nextV;
         stmtHoverIdx = null;
+        if (nextV !== "calendar") closeStatementCalPopover();
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    if (e.target.closest("#stmt-cal-picker-btn")) {
+      stmtCalPopoverOpen = !stmtCalPopoverOpen;
+      if (stmtCalPopoverOpen) {
+        const todayYM = _stmtGetTodayYM();
+        stmtCalPopYear = stmtCalYear || todayYM.y;
+      }
+      if (cachedHistory) renderStatementCalPopover(getStatementItems(cachedHistory));
+      else renderStatementCalPopover([]);
+      return;
+    }
+    if (e.target.closest("#stmt-pop-yr-prev")) {
+      const todayYM = _stmtGetTodayYM();
+      stmtCalPopYear = Math.max(2020, (stmtCalPopYear || stmtCalYear || todayYM.y) - 1);
+      if (cachedHistory) renderStatementCalPopover(getStatementItems(cachedHistory));
+      else renderStatementCalPopover([]);
+      return;
+    }
+    if (e.target.closest("#stmt-pop-yr-next")) {
+      const todayYM = _stmtGetTodayYM();
+      stmtCalPopYear = Math.min(2099, (stmtCalPopYear || stmtCalYear || todayYM.y) + 1);
+      if (cachedHistory) renderStatementCalPopover(getStatementItems(cachedHistory));
+      else renderStatementCalPopover([]);
+      return;
+    }
+    if (e.target.closest("#stmt-cal-today") || e.target.closest("#stmt-pop-this-month")) {
+      const todayYM = _stmtGetTodayYM();
+      stmtCalYear = todayYM.y;
+      stmtCalMonth = todayYM.m;
+      stmtCalPopYear = todayYM.y;
+      closeStatementCalPopover();
+      if (cachedHistory) renderStatementView(cachedHistory);
+      return;
+    }
+    const pickYmBtn = e.target.closest("[data-pick-ym]");
+    if (pickYmBtn && pickYmBtn.dataset.pickYm) {
+      const parts = String(pickYmBtn.dataset.pickYm).split("-");
+      const py = Number(parts[0]);
+      const pm = Number(parts[1]);
+      if (py >= 2020 && pm >= 1 && pm <= 12) {
+        stmtCalYear = py;
+        stmtCalMonth = pm;
+        stmtCalPopYear = py;
+        closeStatementCalPopover();
+        if (cachedHistory) renderStatementView(cachedHistory);
+      }
+      return;
+    }
+    const navYmBtn = e.target.closest("[data-cal-nav-ym]");
+    if (navYmBtn && navYmBtn.dataset.calNavYm) {
+      const parts = String(navYmBtn.dataset.calNavYm).split("-");
+      const py = Number(parts[0]);
+      const pm = Number(parts[1]);
+      if (py >= 2020 && pm >= 1 && pm <= 12) {
+        stmtCalYear = py;
+        stmtCalMonth = pm;
+        stmtCalPopYear = py;
+        closeStatementCalPopover();
         if (cachedHistory) renderStatementView(cachedHistory);
       }
       return;
@@ -3041,6 +3217,8 @@ function initStatementInteractions() {
       if (stmtCalYear !== null && stmtCalMonth !== null) {
         stmtCalMonth -= 1;
         if (stmtCalMonth < 1) { stmtCalMonth = 12; stmtCalYear -= 1; }
+        stmtCalPopYear = stmtCalYear;
+        closeStatementCalPopover();
         if (cachedHistory) renderStatementView(cachedHistory);
       }
       return;
@@ -3049,13 +3227,28 @@ function initStatementInteractions() {
       if (stmtCalYear !== null && stmtCalMonth !== null) {
         stmtCalMonth += 1;
         if (stmtCalMonth > 12) { stmtCalMonth = 1; stmtCalYear += 1; }
+        stmtCalPopYear = stmtCalYear;
+        closeStatementCalPopover();
         if (cachedHistory) renderStatementView(cachedHistory);
       }
       return;
     }
     const jumpEl = e.target.closest("[data-jump-date]");
     if (jumpEl && jumpEl.dataset.jumpDate) {
+      closeStatementCalPopover();
       jumpToHistoryDate(jumpEl.dataset.jumpDate);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!stmtCalPopoverOpen) return;
+    if (!e.target.closest("#stmt-cal-nav")) {
+      closeStatementCalPopover();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && stmtCalPopoverOpen) {
+      closeStatementCalPopover();
     }
   });
 
