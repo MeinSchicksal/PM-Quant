@@ -221,7 +221,9 @@ class PaperRunner:
             max_daily_drawdown_usd=config.PARAMS.get("MAX_DAILY_DRAWDOWN_USD", 8.00),
             loss_streak_cooling=int(config.PARAMS.get("LOSS_STREAK_COOLING", 3)),
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
-            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True))
+            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
+            cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
         )
         self.current_slug = ""
         self.window_start = 0.0
@@ -319,7 +321,9 @@ class PaperRunner:
             max_daily_drawdown_usd=config.PARAMS.get("MAX_DAILY_DRAWDOWN_USD", 8.00),
             loss_streak_cooling=int(config.PARAMS.get("LOSS_STREAK_COOLING", 3)),
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
-            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True))
+            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
+            cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
         )
         self.circuit_breaker.load_from_summary(list(self._recent_records))
 
@@ -330,7 +334,9 @@ class PaperRunner:
             max_daily_drawdown_usd=config.PARAMS.get("MAX_DAILY_DRAWDOWN_USD", 8.00),
             loss_streak_cooling=int(config.PARAMS.get("LOSS_STREAK_COOLING", 3)),
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
-            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True))
+            enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
+            cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
         )
         self._load_ledger_history()
 

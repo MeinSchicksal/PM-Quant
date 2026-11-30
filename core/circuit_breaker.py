@@ -28,17 +28,25 @@ class CircuitBreaker:
         max_daily_drawdown_usd: float = 8.00,
         loss_streak_cooling: int = 3,
         cooling_rounds: int = 3,
-        enabled: bool = True
+        enabled: bool = True,
+        cooling_mode: str = "reduce_only",
+        cooling_release_profits: int = 1
     ):
         self.enabled = enabled
         self.max_daily_drawdown_usd = max_daily_drawdown_usd
         self.loss_streak_cooling = loss_streak_cooling
         self.cooling_rounds = cooling_rounds
+        # "reduce_only"（默认，旧语义）：连亏后按轮数倒计时禁止开新仓。
+        # "paper"：连亏 loss_streak_cooling 次后切实盘为模拟，模拟盈利 cooling_release_profits 次后恢复实盘。
+        self.cooling_mode = cooling_mode if cooling_mode in ("reduce_only", "paper") else "reduce_only"
+        self.cooling_release_profits = max(1, int(cooling_release_profits))
 
         self.daily_pnl = 0.0
         self.daily_peak = 0.0
         self.consecutive_losses = 0
         self.cooling_rounds_left = 0
+        self.paper_cooling = False
+        self.cooling_profits_left = 0
         self.is_tripped = False
         self.trip_reason = ""
         self.current_day = self._get_day_str()
@@ -81,11 +89,28 @@ class CircuitBreaker:
         if net_pnl < -1e-4:
             self.consecutive_losses += 1
             if self.consecutive_losses >= self.loss_streak_cooling:
-                self.cooling_rounds_left = self.cooling_rounds
-                self.trip_reason = f"Loss streak: {self.consecutive_losses} consecutive losing rounds"
+                if self.cooling_mode == "paper":
+                    if not self.paper_cooling:
+                        self.paper_cooling = True
+                        self.cooling_profits_left = self.cooling_release_profits
+                        self.trip_reason = (
+                            f"Loss streak: {self.consecutive_losses} consecutive losses -> paper cooling "
+                            f"(need {self.cooling_release_profits} paper profit to resume live)"
+                        )
+                else:
+                    self.cooling_rounds_left = self.cooling_rounds
+                    self.trip_reason = f"Loss streak: {self.consecutive_losses} consecutive losing rounds"
         else:
             self.consecutive_losses = 0
-            if self.cooling_rounds_left > 0:
+            if self.cooling_mode == "paper":
+                # 模拟盈利达标后恢复实盘（仅严格盈利 >0 计入，保本/持平不解除）
+                if self.paper_cooling and net_pnl > 1e-4:
+                    self.cooling_profits_left -= 1
+                    if self.cooling_profits_left <= 0:
+                        self.paper_cooling = False
+                        self.cooling_profits_left = 0
+                        self.trip_reason = ""
+            elif self.cooling_rounds_left > 0:
                 self.cooling_rounds_left -= 1
 
         # Check account-level intraday high-water-mark drawdown limit
@@ -115,6 +140,24 @@ class CircuitBreaker:
             return True, f"Loss streak cooling ({self.cooling_rounds_left} rounds remaining)"
         return False, "Normal"
 
+    def trading_mode(self, ts: float = None) -> str:
+        """风控决定的下单路由模式，供 live_executor 消费：
+
+        - "halted"：日亏硬熔断或旧式 reduce-only 冷却中，禁止开新仓（只减/对冲）。
+        - "paper"：连亏触发模拟冷却，信号照常但成交走模拟，盈利达标后自动恢复。
+        - "live"：正常态，是否真钱下单仍由 PM_LIVE_TRADING 总开关决定。
+        """
+        if not self.enabled:
+            return "live"
+        self._check_day_rollover(ts)
+        if self.is_tripped or self.current_drawdown() >= self.max_daily_drawdown_usd - 1e-9:
+            return "halted"
+        if self.cooling_mode == "paper" and self.paper_cooling:
+            return "paper"
+        if self.cooling_rounds_left > 0:
+            return "halted"
+        return "live"
+
     def get_status(self, ts: float = None) -> Dict[str, Any]:
         """Return serialized status for live journal and dashboard."""
         self._check_day_rollover(ts)
@@ -135,7 +178,14 @@ class CircuitBreaker:
             }
         active, reason = self.is_active(ts)
         peak_dd = self.current_drawdown()
-        status_tag = "TRIPPED" if self.is_tripped else ("COOLING" if self.cooling_rounds_left > 0 else "NORMAL")
+        if self.is_tripped:
+            status_tag = "TRIPPED"
+        elif self.paper_cooling:
+            status_tag = "PAPER"
+        elif self.cooling_rounds_left > 0:
+            status_tag = "COOLING"
+        else:
+            status_tag = "NORMAL"
         return {
             "status": status_tag,
             "active": active,
@@ -146,7 +196,11 @@ class CircuitBreaker:
             "consecutive_losses": self.consecutive_losses,
             "cooling_rounds_left": self.cooling_rounds_left,
             "max_daily_drawdown_usd": self.max_daily_drawdown_usd,
-            "loss_streak_cooling": self.loss_streak_cooling
+            "loss_streak_cooling": self.loss_streak_cooling,
+            "cooling_mode": self.cooling_mode,
+            "paper_cooling": self.paper_cooling,
+            "cooling_profits_left": self.cooling_profits_left,
+            "trading_mode": self.trading_mode(ts)
         }
 
     def load_from_summary(self, summary_records: List[Dict[str, Any]]):
@@ -155,6 +209,8 @@ class CircuitBreaker:
         self.daily_peak = 0.0
         self.consecutive_losses = 0
         self.cooling_rounds_left = 0
+        self.paper_cooling = False
+        self.cooling_profits_left = 0
         self.is_tripped = False
         self.trip_reason = ""
         self.current_day = self._get_day_str()

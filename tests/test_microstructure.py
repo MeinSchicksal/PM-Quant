@@ -126,6 +126,58 @@ class TestCircuitBreakerWatchdog(unittest.TestCase):
         self.assertTrue(active)
         self.assertIn("Loss streak", reason)
 
+    def test_paper_cooling_switches_to_sim_then_resumes_on_profit(self):
+        """paper 模式：连亏 3 次转模拟（不停交易），模拟盈利 1 次恢复实盘。"""
+        cb = CircuitBreaker(
+            max_daily_drawdown_usd=50.00, loss_streak_cooling=3, cooling_rounds=0,
+            cooling_mode="paper", cooling_release_profits=1
+        )
+        self.assertEqual(cb.trading_mode(), "live")
+        cb.record_round_result(-1.0, traded=True)
+        cb.record_round_result(-1.0, traded=True)
+        self.assertEqual(cb.trading_mode(), "live")  # 仅 2 连亏
+
+        cb.record_round_result(-1.0, traded=True)  # 第 3 连亏
+        self.assertTrue(cb.paper_cooling)
+        self.assertEqual(cb.trading_mode(), "paper")
+        self.assertFalse(cb.is_active()[0])  # 不禁止开仓，信号照常（路由到模拟）
+        self.assertEqual(cb.get_status()["status"], "PAPER")
+
+        cb.record_round_result(0.0, traded=False)  # 无成交不解除
+        self.assertTrue(cb.paper_cooling)
+        cb.record_round_result(0.0, traded=True)  # 保本不算盈利，不解除
+        self.assertTrue(cb.paper_cooling)
+
+        cb.record_round_result(1.5, traded=True)  # 模拟盈利 1 次 -> 恢复实盘
+        self.assertFalse(cb.paper_cooling)
+        self.assertEqual(cb.trading_mode(), "live")
+        self.assertEqual(cb.consecutive_losses, 0)
+
+    def test_paper_cooling_requires_multiple_profits_when_configured(self):
+        cb = CircuitBreaker(
+            max_daily_drawdown_usd=50.00, loss_streak_cooling=3, cooling_rounds=0,
+            cooling_mode="paper", cooling_release_profits=2
+        )
+        for _ in range(3):
+            cb.record_round_result(-1.0, traded=True)
+        self.assertEqual(cb.trading_mode(), "paper")
+        cb.record_round_result(1.0, traded=True)
+        self.assertEqual(cb.trading_mode(), "paper")  # 还差 1 次盈利
+        cb.record_round_result(1.0, traded=True)
+        self.assertEqual(cb.trading_mode(), "live")
+
+    def test_paper_cooling_daily_hard_trip_still_halts(self):
+        """paper 模式下日亏硬熔断仍优先于模拟冷却，直接 halted。"""
+        cb = CircuitBreaker(
+            max_daily_drawdown_usd=2.50, loss_streak_cooling=3, cooling_rounds=0,
+            cooling_mode="paper", cooling_release_profits=1
+        )
+        cb.record_round_result(-1.0, traded=True)
+        cb.record_round_result(-1.0, traded=True)
+        cb.record_round_result(-1.0, traded=True)  # 既 3 连亏又日亏 $3 > $2.5
+        self.assertTrue(cb.is_tripped)
+        self.assertEqual(cb.trading_mode(), "halted")
+
 
 class TestLiveTradePrintsMatching(unittest.TestCase):
     def test_trade_print_exact_queue_deduction(self):

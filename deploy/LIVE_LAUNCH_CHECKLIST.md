@@ -49,8 +49,8 @@
 ## 三、上实盘前先修的 4 处策略与安全配置
 
 - [x] **真 Maker 留存评审**：连续 3 日实测真 Maker 全亏（合计 `-$7.80`，`+10s Markout = -5.56¢`），已在 `v3.5` 正式设 `ENABLE_MAKER_ENTRY = False`；终局反转调仓上限设 `FLIP_MAX_PRICE = 0.64`
-- [ ] **打开账户级硬熔断（必改）**：将 `config.py` 中 `ENABLE_CIRCUIT_BREAKER` 改为 `True`；按热钱包 `\$100` 起步，设为 `MAX_DAILY_DRAWDOWN_USD = 20.0`、`MAX_WINDOW_LOSS_USD = 12.0`、`LOSS_STREAK_COOLING = 4`、`COOLING_ROUNDS = 2`
-- [ ] **探路首日先关顺势加仓（建议）**：先设 `ENABLE_PYRAMID_ADD = False`，首日死守单笔 5 股（约 `\$2.50 ~ \$3.30`）+ 反手，跑通并确认真钱滑点健康后再随时打开
+- [x] **打开账户级硬熔断 + 连亏转模拟（已落地）**：`config.py` 已设 `ENABLE_CIRCUIT_BREAKER = True`、`MAX_DAILY_DRAWDOWN_USD = 50.0`、`MAX_WINDOW_LOSS_USD = 50.0`（与日亏持平，单窗投入实际由仓位上限/`FLIP_MAX_TOTAL_WINDOW_COST($14)` 物理约束，不独立截断）。连亏风控改为 **paper 冷却模式**：`LOSS_STREAK_COOLING = 3`、`COOLING_MODE = "paper"`、`COOLING_RELEASE_PROFITS = 1` —— **连亏 3 次后自动把实盘切为模拟（信号照常、成交走模拟，不停交易），模拟盈利 1 次后自动恢复实盘**；日亏硬熔断仍优先（达 `$50` 直接 reduce-only 停开仓，次日恢复）。状态机已在 `core/circuit_breaker.py` 实现并经测试，`get_status()` 暴露 `trading_mode`（`live`/`paper`/`halted`）供 `live_executor` 消费；**真钱↔模拟的实际下单路由切换需待 `runtime/live_executor.py` 建成后接入**（当前系统仍为纯纸面）。
+- [x] **保留顺势加仓与终局反手（取数优先）**：按「不怕亏钱、先拿真实数据」原则，`ENABLE_PYRAMID_ADD = True`、`ENABLE_REVERSAL_FLIP = True` 维持不变（`PYRAMID_MAX_PRICE = 0.66`、`FLIP_MAX_PRICE = 0.64`），首日即带加仓/反手跑真钱，直接实测其真实滑点与成交率。
 - [ ] **费率暂留 `0.07` 当安全垫**：`TAKER_FEE_RATE = 0.07` 首日先不调低，待打出前 5 笔真钱单核对交易所实际扣费后再对准官方真实费率
 - [ ] **清理仓库明文凭据**：移除 `data/remote_v3.6/fetch.py` 中硬编码的服务器 IP 与 Basic Auth 密码，改为环境变量并将 `data/remote_v3.6/` 加入 `.gitignore`
 
@@ -80,6 +80,7 @@
 - [ ] **落盘影子对照日志（Shadow Comparison）**：每笔触发信号同步记录 `信号时 best_ask`、`IOC 限价`、`真实成交均价`、`真实成交股数`、`下单耗时 ms`、`成交或拒单`、`成交后 +3s 盘口 mid`
 - [ ] **1 秒急停开关（Kill Switch）**：开新仓前检查 `data/4_runtime/KILL_SWITCH` 文件（后续可加看板按钮），文件存在即进入“只撤不买”安全态，SSH 一条 `touch` 命令立刻刹停
 - [ ] **执行恶化自动熔断**：滚动 20 笔真实 IOC 拒单率 `> 70%` 或真实成交滑点均值 `> \$0.025` 时自动暂停开仓并推告警
+- [ ] **接入连亏模拟冷却路由**：发单前读取 `circuit_breaker.trading_mode()`——`paper` 时该笔走模拟成交（不发现钱单）、`halted` 时只减/对冲不开新仓、`live` 时才允许真钱（仍受 `PM_LIVE_TRADING` 总开关约束）；模拟盈利达标后自动恢复实盘
 
 ### 第 4 步：资金回笼（Redeem）过渡与后续自动化
 - [ ] **首日务实过渡**：热钱包放 `\$100`、起步单笔 5 股，首日可先靠网页手动 Claim 或独立 Redeem 定时脚本回收赢单 `USDC.e`（配合“余额 `< \$10` 自动停开仓+告警”兜底，不阻塞首日上线）

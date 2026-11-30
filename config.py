@@ -174,8 +174,10 @@ PARAMS = {
     "MAX_ENTRIES_PER_WINDOW": 4,      # 合理控制单窗最多 4 笔（首仓+质量加仓+最多1次终局反手），杜绝锯齿刷单
     "MAX_WINDOW_LOSS_USD": 50.00,     # 单窗预算包络设为与日亏上限持平；实际单窗投入由仓位上限/FLIP_MAX_TOTAL_WINDOW_COST($14) 物理约束(远低于此)，故不独立截断
     "MAX_DAILY_DRAWDOWN_USD": 50.00,  # 日亏上限 $50：当日峰值回撤达 $50 触发熔断停止新开仓（次日自动恢复）
-    "LOSS_STREAK_COOLING": 999999,    # 关闭连亏冷却
-    "COOLING_ROUNDS": 0,
+    "LOSS_STREAK_COOLING": 3,         # 连亏 3 次触发模拟冷却（paper 模式下切实盘为模拟，而非停止交易）
+    "COOLING_ROUNDS": 0,              # 旧式 reduce-only 倒计时轮数（paper 模式下不使用）
+    "COOLING_MODE": "paper",          # paper：连亏后转模拟、模拟盈利后恢复实盘；reduce_only：旧式按轮数禁开仓
+    "COOLING_RELEASE_PROFITS": 1,     # 模拟冷却中累计盈利 1 次即恢复实盘
     "DEADMAN_TIMEOUT_S": 3.0,
 
     # 6. Market-Regime Classification (attribution / dashboard only)
