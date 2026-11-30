@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 
 import config
 from core.difficulty import (
+    DIFFICULTY_ALGO_VERSION,
     classify_difficulty_score,
     score_round_fallback,
     score_round_profit_difficulty,
@@ -1569,7 +1570,11 @@ def _resolve_round_difficulty(row: dict, ledger_dir=None):
       3. Graceful summary-only fallback when window gz archive is absent.
     """
     embedded = row.get("round_difficulty")
-    if isinstance(embedded, dict) and embedded.get("score") is not None:
+    if (
+        isinstance(embedded, dict)
+        and embedded.get("score") is not None
+        and embedded.get("algo_v") == DIFFICULTY_ALGO_VERSION
+    ):
         return embedded
 
     slug = str(row.get("slug") or "")
@@ -1578,7 +1583,7 @@ def _resolve_round_difficulty(row: dict, ledger_dir=None):
     if st_ts <= 0 and slug.rsplit("-", 1)[-1].isdigit():
         st_ts = float(slug.rsplit("-", 1)[-1])
 
-    cache_key = (str(ledger_dir or ""), slug, winner)
+    cache_key = (str(ledger_dir or ""), slug, winner, DIFFICULTY_ALGO_VERSION)
     if slug and winner in ("Up", "Down"):
         with _ROUND_DIFF_LOCK:
             cached = _ROUND_DIFF_CACHE.get(cache_key)
@@ -1597,7 +1602,11 @@ def _resolve_round_difficulty(row: dict, ledger_dir=None):
             computed = None
 
     if computed is None:
+        if isinstance(embedded, dict) and embedded.get("score") is not None and ledger_dir is None:
+            return embedded
         computed = score_round_fallback(row)
+        if computed is None and isinstance(embedded, dict) and embedded.get("score") is not None:
+            computed = embedded
 
     if computed is not None and slug and winner in ("Up", "Down"):
         with _ROUND_DIFF_LOCK:
@@ -1741,7 +1750,11 @@ def _build_single_day_difficulty_grid(day_rows: list, day_start_dt: datetime.dat
                 "pattern": rd.get("pattern") or "",
                 "max_loser_pct": rd.get("max_loser_pct"),
                 "crosses": rd.get("crosses"),
+                "spot_crosses": rd.get("spot_crosses"),
                 "sweet_s": rd.get("sweet_s"),
+                "win_edge_s": rd.get("win_edge_s"),
+                "peak_win_edge_pct": rd.get("peak_win_edge_pct"),
+                "false_trap_s": rd.get("false_trap_s"),
                 "traded": is_traded,
                 "pnl": round(pnl, 4) if is_traded else 0.0,
                 "is_current": is_cur,

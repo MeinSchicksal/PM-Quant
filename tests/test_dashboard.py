@@ -844,6 +844,84 @@ class TestInvestorDashboard(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_strategy_aligned_difficulty_separates_no_edge_vs_edge_vs_trap_and_upgrades_v1_cache(self):
+        import gzip
+        import json
+        import shutil
+        import tempfile
+        import web.server as ws
+        from core.difficulty import DIFFICULTY_ALGO_VERSION, score_round_profit_difficulty
+
+        st_ts = 1796000000.0
+        # 1. Monotonic smooth round where market maker prices spot tightly (ZERO positive mispricing edge):
+        #    spot only nudges +1.5..+3.5 bps while market already prices Up at 0.62..0.88 -> MUST NOT be "easy" (<3.5)!
+        ph_no_edge = [
+            {
+                "t": st_ts + s,
+                "poly_up": min(0.95, 0.56 + (s / 280.0) * 0.36),
+                "return_bps": 1.0 + (s / 280.0) * 2.0,
+            }
+            for s in range(0, 295, 3)
+        ]
+        r_no_edge = score_round_profit_difficulty(ph_no_edge, "Up", st_ts)
+        self.assertIsNotNone(r_no_edge)
+        self.assertEqual(r_no_edge["algo_v"], DIFFICULTY_ALGO_VERSION)
+        self.assertEqual(r_no_edge["win_edge_s"], 0)
+        self.assertGreaterEqual(r_no_edge["score"], 3.5)
+        self.assertLess(r_no_edge["score"], 5.5)
+        self.assertEqual(r_no_edge["pattern"], "无明显错价")
+
+        # 2. Clean monotonic round WITH genuine lagging book mispricing (spot +12..+18 bps while Up asks 0.54..0.64):
+        #    actionable positive post-fee net edge -> MUST score "tailwind / 好赚" (<3.5)!
+        ph_good_edge = [
+            {
+                "t": st_ts + s,
+                "poly_up": 0.52 + (s / 280.0) * 0.20 if s <= 200 else 0.72 + ((s - 200) / 95.0) * 0.24,
+                "return_bps": 2.0 + (s / 280.0) * 18.0,
+            }
+            for s in range(0, 295, 3)
+        ]
+        r_good = score_round_profit_difficulty(ph_good_edge, "Up", st_ts)
+        self.assertIsNotNone(r_good)
+        self.assertLess(r_good["score"], 3.5)
+        self.assertEqual(r_good["level"], "tailwind")
+        self.assertGreater(r_good["win_edge_s"], 10)
+        self.assertGreater(r_good["peak_win_edge_pct"], 4.0)
+
+        # 3. Trap reversal round: loser leads strongly (+15 bps -> poly_up=0.22) then late backstab flips to Up
+        ph_trap = []
+        for s in range(0, 295, 3):
+            if s < 220:
+                ph_trap.append({"t": st_ts + s, "poly_up": 0.24, "return_bps": -14.0})
+            else:
+                ph_trap.append({"t": st_ts + s, "poly_up": 0.85, "return_bps": 10.0})
+        r_trap = score_round_profit_difficulty(ph_trap, "Up", st_ts)
+        self.assertIsNotNone(r_trap)
+        self.assertGreaterEqual(r_trap["score"], 7.5)
+        self.assertEqual(r_trap["level"], "severe")
+        self.assertEqual(r_trap["pattern"], "诱杀反转")
+
+        # 4. Legacy summary row with old v1 round_difficulty (no algo_v) must auto-recompute from windows/*.json.gz
+        tmp = Path(tempfile.mkdtemp(prefix="pm_diff_v2_"))
+        try:
+            wdir = tmp / "windows"
+            wdir.mkdir(parents=True, exist_ok=True)
+            slug = f"btc-updown-5m-{int(st_ts)}"
+            with gzip.open(wdir / f"{slug}.json.gz", "wt", encoding="utf-8") as gz:
+                json.dump({"slug": slug, "winner": "Up", "start": st_ts, "price_history": ph_no_edge}, gz)
+            legacy_row = {
+                "slug": slug,
+                "start": st_ts,
+                "winner": "Up",
+                "round_difficulty": {"score": 1.3, "level": "tailwind", "level_text": "好赚", "pattern": "单边顺风"},
+            }
+            upgraded = ws._resolve_round_difficulty(legacy_row, ledger_dir=tmp)
+            self.assertEqual(upgraded["algo_v"], DIFFICULTY_ALGO_VERSION)
+            self.assertGreaterEqual(upgraded["score"], 3.5)
+            self.assertEqual(upgraded["pattern"], "无明显错价")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

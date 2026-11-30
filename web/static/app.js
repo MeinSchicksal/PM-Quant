@@ -1812,14 +1812,23 @@ function _getActiveDiffDay(data) {
 function _formatDiffInspect(cell, dayPack) {
   if (cell && cell.score !== null && cell.score !== undefined) {
     const pat = cell.pattern ? `（${escapeHtml(cell.pattern)}）` : "";
+    let edgeInfo = "";
+    if (cell.win_edge_s !== null && cell.win_edge_s !== undefined) {
+      const pk = Number(cell.peak_win_edge_pct || 0);
+      edgeInfo = Number(cell.win_edge_s) > 0 && pk > 0.1
+        ? ` · 赢家错价 ${cell.win_edge_s}s（峰值 +${pk.toFixed(1)}%）`
+        : ` · 赢家错价 ${cell.win_edge_s}s`;
+    } else if (cell.sweet_s !== null && cell.sweet_s !== undefined) {
+      edgeInfo = ` · 买点 ${cell.sweet_s}s`;
+    }
     const trap = cell.max_loser_pct !== null && cell.max_loser_pct !== undefined
       ? ` · 反向诱骗 ${Math.round(Number(cell.max_loser_pct))}%`
       : "";
-    const cross = cell.crosses !== null && cell.crosses !== undefined
-      ? ` · 穿线 ${cell.crosses} 次`
-      : "";
-    const sweet = cell.sweet_s !== null && cell.sweet_s !== undefined
-      ? ` · 买点 ${cell.sweet_s}s`
+    const crossCnt = (cell.spot_crosses !== null && cell.spot_crosses !== undefined)
+      ? Math.max(Number(cell.crosses || 0), Number(cell.spot_crosses || 0))
+      : cell.crosses;
+    const cross = crossCnt !== null && crossCnt !== undefined
+      ? ` · 穿线 ${crossCnt} 次`
       : "";
     let strat = " · 本轮观望";
     if (cell.traded) {
@@ -1831,7 +1840,7 @@ function _formatDiffInspect(cell, dayPack) {
       <span class="dil-time">${escapeHtml(cell.label)}</span>
       <span class="dil-sep">·</span>
       <span><i class="dl-dot is-${cell.level || "neutral"}"></i> <b>${Number(cell.score).toFixed(1)} 分</b> ${escapeHtml(cell.level_text || "")}${pat}</span>
-      <span>${trap}${cross}${sweet}${strat}</span>
+      <span>${edgeInfo}${trap}${cross}${strat}</span>
     `;
   }
   if (cell && cell.level === "empty") {
