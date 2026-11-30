@@ -169,11 +169,11 @@ PARAMS = {
     "CHOP_ENTRY_EDGE_CROSSINGS": 3,
     "CHOP_ENTRY_EDGE_PREMIUM": 0.025,
 
-    # 5. Lifecycle & Account-Level Watchdog Boundaries (纸面验证阶段关闭熔断，完整暴露策略原生下限)
-    "ENABLE_CIRCUIT_BREAKER": False,
+    # 5. Lifecycle & Account-Level Watchdog Boundaries (实盘取数阶段：开启日亏熔断 $50，单窗预算不独立约束)
+    "ENABLE_CIRCUIT_BREAKER": True,   # 开启熔断：当日回撤达 MAX_DAILY_DRAWDOWN_USD 即 reduce-only 停止新开仓
     "MAX_ENTRIES_PER_WINDOW": 4,      # 合理控制单窗最多 4 笔（首仓+质量加仓+最多1次终局反手），杜绝锯齿刷单
-    "MAX_WINDOW_LOSS_USD": 100.00,    # 纸面验证不设额外预算截断
-    "MAX_DAILY_DRAWDOWN_USD": 100.00, # 熔断关闭，不拦截当日回撤
+    "MAX_WINDOW_LOSS_USD": 50.00,     # 单窗预算包络设为与日亏上限持平；实际单窗投入由仓位上限/FLIP_MAX_TOTAL_WINDOW_COST($14) 物理约束(远低于此)，故不独立截断
+    "MAX_DAILY_DRAWDOWN_USD": 50.00,  # 日亏上限 $50：当日峰值回撤达 $50 触发熔断停止新开仓（次日自动恢复）
     "LOSS_STREAK_COOLING": 999999,    # 关闭连亏冷却
     "COOLING_ROUNDS": 0,
     "DEADMAN_TIMEOUT_S": 3.0,
