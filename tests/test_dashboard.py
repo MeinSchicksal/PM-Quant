@@ -901,6 +901,24 @@ class TestInvestorDashboard(unittest.TestCase):
         self.assertEqual(r_trap["level"], "severe")
         self.assertEqual(r_trap["pattern"], "诱杀反转")
 
+        # 5. Opening anchor gap between spot open (59528) and official Chainlink strike (59557)
+        #    must NOT fabricate phantom mispricing edge when spot sits barely above 59557
+        ph_anchor_gap = [
+            {
+                "t": st_ts + s,
+                "price": 59528.0 if s == 0 else 59560.0 + (s / 280.0) * 12.0,
+                "poly_price": 59557.0 if s == 0 else 59559.0 + (s / 280.0) * 12.0,
+                "poly_stale": False,
+                "poly_up": 0.50 if s == 0 else min(0.95, 0.62 + (s / 280.0) * 0.30),
+                "return_bps": 0.0 if s == 0 else 5.5 + (s / 280.0) * 2.0,
+            }
+            for s in range(0, 295, 3)
+        ]
+        r_gap = score_round_profit_difficulty(ph_anchor_gap, "Up", st_ts)
+        self.assertIsNotNone(r_gap)
+        self.assertEqual(r_gap["win_edge_s"], 0)
+        self.assertGreaterEqual(r_gap["score"], 3.5)
+
         # 4. Legacy summary row with old v1 round_difficulty (no algo_v) must auto-recompute from windows/*.json.gz
         tmp = Path(tempfile.mkdtemp(prefix="pm_diff_v2_"))
         try:

@@ -27,7 +27,7 @@ from typing import Any, Optional
 from core.estimator import student_t5_cdf
 from core.execution import taker_fee_per_share
 
-DIFFICULTY_ALGO_VERSION = 2
+DIFFICULTY_ALGO_VERSION = 3
 
 
 def classify_difficulty_score(score: float) -> tuple[str, str]:
@@ -76,6 +76,39 @@ def score_round_profit_difficulty(
     if st <= 0:
         return None
 
+    # Estimate official Chainlink strike (`open_poly`) and objective spot-vs-Chainlink
+    # round basis (`median(price - poly_price)`) so opening anchor gap between Binance/Coinbase
+    # spot and Chainlink 60s TWAP never fabricates phantom mispricing edge.
+    open_poly = 0.0
+    for pt in price_history[:5]:
+        if not isinstance(pt, dict):
+            continue
+        pp = pt.get("poly_price")
+        if pp is not None:
+            try:
+                pp_f = float(pp)
+                if math.isfinite(pp_f) and pp_f > 0.0:
+                    open_poly = pp_f
+                    break
+            except (TypeError, ValueError):
+                pass
+    basis_samples: list[float] = []
+    for pt in price_history:
+        if not isinstance(pt, dict) or pt.get("poly_stale"):
+            continue
+        sp = pt.get("price") or pt.get("spot_price")
+        pp = pt.get("poly_price")
+        if sp is None or pp is None:
+            continue
+        try:
+            sp_f, pp_f = float(sp), float(pp)
+            if math.isfinite(sp_f) and math.isfinite(pp_f) and sp_f > 0.0 and pp_f > 0.0:
+                basis_samples.append(sp_f - pp_f)
+        except (TypeError, ValueError):
+            continue
+    use_strike_frame = (open_poly > 0.0 and len(basis_samples) >= 5)
+    round_basis = statistics.median(basis_samples) if use_strike_frame else 0.0
+
     # Downsample to 1-second grid to remove tick-rate / polling-frequency bias
     sec_p: dict[int, float] = {}
     sec_rb: dict[int, float] = {}
@@ -96,14 +129,25 @@ def score_round_profit_difficulty(
         sec = int(rel_t)
         p_win = p_up if winner == "Up" else (1.0 - p_up)
         sec_p[sec] = max(0.0, min(1.0, p_win))
-        rb_raw = pt.get("return_bps")
-        if rb_raw is not None:
-            try:
-                rb_f = float(rb_raw)
-                if math.isfinite(rb_f):
-                    sec_rb[sec] = rb_f if winner == "Up" else -rb_f
-            except (TypeError, ValueError):
-                pass
+        if use_strike_frame:
+            sp_raw = pt.get("price") or pt.get("spot_price")
+            if sp_raw is not None:
+                try:
+                    sp_f = float(sp_raw)
+                    if math.isfinite(sp_f) and sp_f > 0.0:
+                        rb_up = (((sp_f - round_basis) - open_poly) / open_poly) * 10000.0
+                        sec_rb[sec] = rb_up if winner == "Up" else -rb_up
+                except (TypeError, ValueError):
+                    pass
+        else:
+            rb_raw = pt.get("return_bps")
+            if rb_raw is not None:
+                try:
+                    rb_f = float(rb_raw)
+                    if math.isfinite(rb_f):
+                        sec_rb[sec] = rb_f if winner == "Up" else -rb_f
+                except (TypeError, ValueError):
+                    pass
 
     if len(sec_p) < 12:
         return None
@@ -226,10 +270,10 @@ def score_round_profit_difficulty(
         wrong_dur = min(1.0, wrong_lead_s / 110.0)
         late_trap = max(0.0, (0.50 - late_min) / 0.45)
         false_sig = (
-            min(1.0, lose_trap_edge_s / 12.0) * 0.9
-            + min(1.0, max(0.0, peak_lose_edge - 0.03) / 0.07) * 0.7
+            min(1.0, lose_trap_edge_s / 14.0) * 0.8
+            + min(1.0, max(0.0, peak_lose_edge - 0.03) / 0.08) * 0.6
         )
-        c_trap = min(5.0, 2.1 * trap_depth + 1.0 * wrong_dur + 1.6 * late_trap + false_sig)
+        c_trap = min(5.0, 2.0 * trap_depth + 0.9 * wrong_dur + 1.5 * late_trap + false_sig)
 
         # 2. Chop & whipsaw hazard (0..2.2)
         excess_tv = max(0.0, tv - 0.65)
@@ -237,12 +281,12 @@ def score_round_profit_difficulty(
             2.2,
             (excess_tv / 1.8) * 1.0
             + min(0.8, crosses * 0.30)
-            + min(0.8, max(0, spot_crosses - 1) * 0.40),
+            + min(0.8, max(0, spot_crosses - 1) * 0.35),
         )
 
         # 3. Winner mispricing edge scarcity (0..3.4)
-        edge_dur_ok = min(1.0, win_edge_s / 10.0)
-        edge_mag_ok = min(1.0, max(0.0, peak_win_edge - 0.025) / 0.060)
+        edge_dur_ok = min(1.0, win_edge_s / 6.0)
+        edge_mag_ok = min(1.0, max(0.0, peak_win_edge - 0.020) / 0.050)
         afford_ok = min(1.0, affordable_s / 25.0)
         opp_quality = 0.48 * edge_dur_ok + 0.37 * edge_mag_ok + 0.15 * afford_ok
         c_opp = (1.0 - opp_quality) * 3.4
