@@ -26,7 +26,7 @@
   --ink: #0f172a;
   --ink-secondary: #334155;
   --label: #475569;
-  --caption: #64748b;
+  --caption: #52627a;
 
   /* Semantic Colors */
   --accent: #2563eb;
@@ -87,7 +87,7 @@
   --ink: #f8fafc;
   --ink-secondary: #e2e8f0;
   --label: #94a3b8;
-  --caption: #64748b;
+  --caption: #94a3b8;
 
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
@@ -3773,7 +3773,7 @@ html, body {
   
   
   .canvas-container {
-    height: clamp(250px, 40vh, 320px);
+    height: clamp(372px, 48vh, 428px);
   }
 
   /* Keep UP / DOWN orderbook levels side-by-side & 3-col meta strip on mobile */
@@ -8620,5 +8620,135 @@ html[data-theme="dark"] .prob-teal {
     grid-column: 2;
     grid-row: 2;
     font-size: 11px;
+  }
+}
+
+/* Responsive resilience: preserve the existing visual language at every width. */
+.shell,
+.view-panel,
+.panel {
+  min-width: 0;
+}
+
+#view-overview .hero-num {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ex-reason,
+.reason-cell,
+.ith-text,
+.bulletin-card-text,
+.settings-feedback {
+  overflow-wrap: anywhere;
+}
+
+.table-wrap {
+  overscroll-behavior-inline: contain;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (min-width: 961px) and (max-width: 1180px) {
+  .overview-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stmt-table-head,
+  .stmt-row {
+    grid-template-columns: minmax(140px, 1.5fr) 110px 66px 68px 80px 96px;
+    gap: 8px;
+  }
+
+  .stmt-table-head > span:nth-child(5),
+  .sr-col-turn {
+    display: none;
+  }
+}
+
+@media (min-width: 821px) and (max-width: 1180px) {
+  .rounds-table {
+    min-width: 0;
+    table-layout: auto;
+  }
+
+  .rounds-table colgroup {
+    display: none;
+  }
+
+  .rounds-table th:nth-child(3),
+  .rounds-table td:nth-child(3),
+  .rounds-table th:nth-child(9),
+  .rounds-table td:nth-child(9),
+  .rounds-table th:nth-child(10),
+  .rounds-table td:nth-child(10) {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .sidebar-connections {
+    display: none;
+  }
+
+  .diff-head-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .diff-overall {
+    margin-left: auto;
+  }
+
+  .rounds-table th:nth-child(8),
+  .rounds-table td:nth-child(8) {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    min-width: 64px;
+    background: var(--surface);
+    box-shadow: -8px 0 10px -12px var(--ink-secondary);
+  }
+
+  .rounds-table th:nth-child(8) {
+    z-index: 3;
+    background: var(--surface-subtle);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+#view-market .cockpit-feed-col #live-action-feed:has(> .console-empty:only-child) {
+  justify-content: center;
+}
+
+@media (max-width: 780px) {
+  #view-market .chart-signal-strip {
+    align-items: flex-start;
+  }
+
+  #view-market .chart-signal-strip .css-pill {
+    flex: 0 0 auto;
+    margin-top: 1px;
+  }
+
+  #view-market .chart-signal-strip .css-msg {
+    line-height: 1.55;
+    text-wrap: balance;
   }
 }

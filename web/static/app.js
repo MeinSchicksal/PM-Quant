@@ -28,6 +28,28 @@ function setHtmlIfChanged(el, html) {
   return true;
 }
 
+let heroFitFrame = 0;
+let heroMeasureCanvas;
+function fitHeroPnl() {
+  cancelAnimationFrame(heroFitFrame);
+  heroFitFrame = requestAnimationFrame(() => {
+    const el = $("hero-total-pnl");
+    if (!el || !el.clientWidth) return;
+    el.style.fontSize = "";
+    const style = getComputedStyle(el);
+    const maxSize = parseFloat(style.fontSize);
+    const available = Math.max(0, el.clientWidth - 2);
+    heroMeasureCanvas ||= document.createElement("canvas");
+    const ctx = heroMeasureCanvas.getContext("2d");
+    ctx.font = `${style.fontWeight} ${maxSize}px ${style.fontFamily}`;
+    ctx.letterSpacing = style.letterSpacing;
+    const textWidth = ctx.measureText(el.textContent).width;
+    if (textWidth <= available) return;
+    const fittedSize = Math.max(16, Math.floor((maxSize * available / textWidth) * 100) / 100);
+    el.style.fontSize = `${fittedSize}px`;
+  });
+}
+
 const PAGE_TITLES = {
   overview: "交易总览",
   market: "实时工作区",
@@ -1341,6 +1363,8 @@ function updateOverview(live, rawHist) {
   if (pnlEl) {
     pnlEl.textContent = fmtMoney(totalPnl, true);
     pnlEl.className = `hero-num ${totalPnl > 0 ? "up" : totalPnl < 0 ? "down" : ""}`;
+    pnlEl.title = pnlEl.textContent;
+    fitHeroPnl();
   }
 
   // 实验运行时长、开始时间、今日战绩与时均/日均收益速率条（净值曲线底部）
@@ -6942,6 +6966,7 @@ function initInteractions() {
   });
 
   window.addEventListener("resize", () => {
+    fitHeroPnl();
     if (currentPage === "overview" && cachedHistory) drawEquityCurve(getOverviewEffectiveHist(cachedHistory));
     if (currentPage === "statement" && cachedHistory && stmtVizMode === "bar") drawStatementBarChart(getStatementItems(cachedHistory));
     if (currentPage === "market" && cachedLive) drawLivePriceChart(cachedLive);
