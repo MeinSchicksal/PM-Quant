@@ -1,16 +1,21 @@
-"""Strict Asian 60s-TWAP Multi-Factor Policy Engine (v3.3).
+"""Strict Asian 60s-TWAP Multi-Factor Policy Engine (v3.6).
 
 Single-brain decision cycle; all thresholds are defined in config.py PARAMS:
-1. Calibrated Student-t(5) pricing (optional unit-variance normalization) +
-   overextension edge damping so huge leads are not chased blindly at poor odds.
-2. Scene-weighted Maker / Taker execution routing (keeps both channels and
-   routes dynamically by spot calmness/momentum, spread, price & tau), plus
-   optional contested-zone low-price value entries.
-3. Time-paced exposure: light 5-share probe in early phase (first 120s),
-   average-protecting quality adds in mid phase (no chasing above avg, no
-   buying into reversals), and late-window new-entry freeze (final 45s).
-4. Payoff-driven dynamic integer-share reversal flip (5-10 shares in one shot)
-   guarded by standalone positive EV, storm vol check, and hard risk caps.
+1. Calibrated Student-t(5) pricing with a slow-decay adaptive volatility floor,
+   plus a dynamic required net edge (base + price-slope / early-tau / high-vol /
+   live-chop premiums) so poor-odds or noisy entries are filtered out.
+2. Pure Taker IOC execution by default (ENABLE_MAKER_ENTRY=False); passive Maker
+   quoting code is retained but gated off. Pre-submission visible-L2 VWAP checks
+   hard-lock a positive post-fee net edge into the native IOC limit price.
+3. Time-paced exposure: opening calibration (first 20s), light 5-share probe in
+   the early phase (first 60s, no adds), trend-confirming adds in mid phase
+   (elapsed 60-270s, requires P* >= entry P* + 2%, up to 10 net shares), and a
+   late-window wind-down (final 30s no new entries/adds, final 15s full freeze).
+4. Live Chop Guard (zero look-ahead): spot open-price crossings with a deadband
+   block pyramid adds (>=2) and raise the entry edge premium (>=3).
+5. Payoff-driven dynamic integer-share reversal flip (5-12 shares in one shot,
+   max 1 per window, $14 total window cost cap) guarded by standalone positive
+   EV, settlement breakeven, storm-vol check, and hard risk caps.
 """
 import math
 from typing import Dict, Optional
