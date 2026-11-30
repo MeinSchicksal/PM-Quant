@@ -8255,17 +8255,6 @@ html[data-theme="dark"] .prob-teal {
   font-variant-numeric: tabular-nums;
 }
 
-.stmt-cal-caret {
-  font-size: 10px;
-  color: var(--caption);
-  line-height: 1;
-  transition: transform 0.15s ease;
-}
-
-.stmt-cal-month-btn[aria-expanded="true"] .stmt-cal-caret {
-  transform: rotate(180deg);
-}
-
 .stmt-cal-today-btn {
   height: 26px;
   padding: 0 8px;
@@ -8357,20 +8346,6 @@ html[data-theme="dark"] .prob-teal {
   border-color: var(--accent);
   color: #ffffff;
 }
-
-.scp-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-}
-
-.scp-dot.is-pos { background: var(--up); }
-.scp-dot.is-neg { background: var(--down); }
-.scp-dot.is-flat { background: var(--caption); }
-.scp-month-btn.is-selected .scp-dot { background: rgba(255, 255, 255, 0.9); }
 
 .scp-foot {
   display: flex;

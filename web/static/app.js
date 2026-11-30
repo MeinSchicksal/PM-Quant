@@ -2863,14 +2863,12 @@ function renderStatementCalPopover(dailyItems) {
     const info = byYM[ym];
     const isSel = (stmtCalPopYear === stmtCalYear && m === stmtCalMonth);
     const isCur = (stmtCalPopYear === todayYM.y && m === todayYM.m);
-    const dotCls = info ? (info.pnl > 1e-4 ? "is-pos" : (info.pnl < -1e-4 ? "is-neg" : "is-flat")) : "";
     const tip = info
       ? `${stmtCalPopYear}年${m}月 · ${info.days} 天有成交 (${info.traded} 场) · 净盈亏 ${fmtMoney(info.pnl, true)}`
       : `${stmtCalPopYear}年${m}月 · 暂无成交`;
     html += `
       <button type="button" class="scp-month-btn${isSel ? " is-selected" : ""}${isCur ? " is-current" : ""}${info ? " has-data" : ""}" data-pick-ym="${ym}" title="${escapeHtml(tip)}" role="gridcell">
         <span>${m}月</span>
-        ${info ? `<i class="scp-dot ${dotCls}" aria-hidden="true"></i>` : ""}
       </button>
     `;
   }
