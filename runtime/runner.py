@@ -810,6 +810,9 @@ class PaperRunner:
             poly_open_provisional=bool(raw.get("poly_open_is_provisional", False)),
             resume_from_live=True,
         )
+        # Preserve original window's live vs paper_cooling identity from live.json so an orphaned
+        # real-money window is NEVER silently discarded after a restart.
+        self._window_in_paper_cooling = bool(raw.get("paper_cooling_hidden", False))
         self.close_window(close_px=prev_close, official_winner=None, winner_source="spot_fallback")
         print(
             f"[Runner] Recovered & provisionally settled orphaned window {prev_slug} "
@@ -824,10 +827,14 @@ class PaperRunner:
 
     def update_open_price(self, poly_open: float):
         """Update provisional open price once Polymarket official TWAP finishes computing."""
-        if poly_open <= 0 or abs(self.open_price - poly_open) < 0.001:
+        if not math.isfinite(float(poly_open)) or poly_open <= 0:
+            return
+        # Always clear provisional flag once official TWAP confirms the open price (even when it
+        # equals the stitched previous close_px, preventing a full-window provisional deadlock).
+        self.poly_open_is_provisional = False
+        if abs(self.open_price - poly_open) < 0.001:
             return
         self.open_price = poly_open
-        self.poly_open_is_provisional = False
         # Cancel resting working orders placed under provisional strike, keeping realistic cancel transit
         if self.working_orders:
             now_t = time.time()
@@ -1035,7 +1042,7 @@ class PaperRunner:
                     "reason": "insufficient visible book depth"
                 })
         else:
-            self._last_taker_reject_t = float(now)
+            self._last_taker_reject_t = max(float(now), float(fill_ts))
             self.actions.append({
                 "t": round(now, 2), "action": "taker_reject", "side": action.side,
                 "requested": round(want, 4),
@@ -1461,10 +1468,14 @@ class PaperRunner:
         # every resting quote. Both conditions are now checked separately.
         deadman_timeout = float(config.PARAMS.get("DEADMAN_TIMEOUT_S", 3.0))
         loop_gap = (now - self._last_step_time) if self._last_step_time is not None else 0.0
+        spot_px_valid = math.isfinite(float(spot.price)) and float(spot.price) > 0.0
+        bu_src = float(getattr(book_up, "source_t", 0.0) or 0.0)
+        bd_src = float(getattr(book_down, "source_t", 0.0) or 0.0)
+        live_mode_active = bool(self.live_executor is not None and self.live_executor.enabled and not replay_mode)
         input_ages = [
             now - float(getattr(spot, "timestamp", now) or now),
-            now - float(getattr(book_up, "source_t", 0.0) or now),
-            now - float(getattr(book_down, "source_t", 0.0) or now),
+            (now - bu_src) if bu_src > 0.0 else (deadman_timeout + 1.0 if live_mode_active else 0.0),
+            (now - bd_src) if bd_src > 0.0 else (deadman_timeout + 1.0 if live_mode_active else 0.0),
         ]
         stale_age = max(0.0, max(input_ages))
         book_empty = (
@@ -1473,11 +1484,11 @@ class PaperRunner:
         )
         if replay_mode:
             # Sparse recorded ticks are not a live feed outage.
-            is_deadman_active = spot.price <= 0 or spot_stale
+            is_deadman_active = (not spot_px_valid) or spot_stale
         else:
             is_deadman_active = (
                 stale_age > deadman_timeout or loop_gap > deadman_timeout
-                or spot.price <= 0 or spot_stale or book_empty
+                or (not spot_px_valid) or spot_stale or book_empty
             )
         deadman_reason = (
             f"feed age {stale_age:.1f}s / loop gap {loop_gap:.1f}s > {deadman_timeout:.1f}s"
@@ -1689,6 +1700,11 @@ class PaperRunner:
         # capital already committed in this window (including in-flight pending
         # cancels and pending takers that can fill concurrently).
         total_equity_cap = self._initial_capital + self.total_pnl
+        working_locked = sum(
+            max(0.0, o.remaining) * o.price
+            for o in self.working_orders
+            if getattr(o, "is_buy", True)
+        )
         pending_cancel_locked = sum(
             max(0.0, o.remaining) * o.price
             for o in self.pending_cancels
@@ -1706,11 +1722,20 @@ class PaperRunner:
             self.pos_up.cash
             + self.pos_down.cash
             - unwind_pnl_now
+            + working_locked
             + pending_cancel_locked
             + pending_taker_locked
         )
         committed_cost = max(0.0, net_window_cash)
         available_cap = total_equity_cap - net_window_cash
+        if (
+            self.live_executor is not None
+            and self.live_executor.enabled
+            and not replay_mode
+            and not getattr(self, "_window_in_paper_cooling", False)
+            and self.live_executor.last_usdc_balance is not None
+        ):
+            available_cap = min(available_cap, float(self.live_executor.last_usdc_balance))
         last_entry_t = getattr(self, "last_entry_fill_t", None)
         secs_since_entry = max(0.0, now - float(last_entry_t)) if last_entry_t is not None else 9999.0
         book_drop_win_s = float(config.PARAMS.get("BOOK_DROP_GUARD_WINDOW_S", 5.0))
@@ -1997,34 +2022,46 @@ class PaperRunner:
                 self.live_executor is not None
                 and self.live_executor.enabled
                 and not replay_mode
-                and is_buy
+                and not getattr(self, "_window_in_paper_cooling", False)
                 and self.circuit_breaker.trading_mode(now) == "live"
             ):
-                tok_key = "token_down" if action.side == "Down" else "token_up"
-                token_id = str(self.active_tokens.get(tok_key) or "")
-                sig_px_live = float(action.price if action.price is not None else ioc_limit_px)
-                live_res = self.live_executor.execute_fak_buy(
-                    token_id=token_id,
-                    side=action.side,
-                    size=want,
-                    limit_price=ioc_limit_px,
-                    signal_price=sig_px_live,
-                    slug=self.current_slug,
-                    intent=str(getattr(action, "intent", "") or action.action),
-                    now=now,
-                )
-                live_fill_ts = now + (live_res.latency_ms / 1000.0)
-                self._apply_taker_outcome(
-                    fill_ts=live_fill_ts,
-                    now=now,
-                    action=action,
-                    want=want,
-                    is_buy=True,
-                    filled=live_res.filled_shares,
-                    vwap=live_res.avg_price,
-                    reject_reason=live_res.reject_reason,
-                    fee_override=live_res.fee_usd,
-                )
+                if not is_buy:
+                    # Live sell/unwind is not implemented; NEVER silently fall through to paper fill!
+                    self._apply_taker_outcome(
+                        fill_ts=now, now=now, action=action, want=want, is_buy=False,
+                        filled=0.0, vwap=0.0, reject_reason="实盘模式暂不支持自动卖出平仓（已拦截防假平仓）",
+                    )
+                else:
+                    tok_key = "token_down" if action.side == "Down" else "token_up"
+                    token_id = str(self.active_tokens.get(tok_key) or "")
+                    sig_px_live = float(action.price if action.price is not None else ioc_limit_px)
+                    live_res = self.live_executor.execute_fak_buy(
+                        token_id=token_id,
+                        side=action.side,
+                        size=want,
+                        limit_price=ioc_limit_px,
+                        signal_price=sig_px_live,
+                        slug=self.current_slug,
+                        intent=str(getattr(action, "intent", "") or action.action),
+                        now=now,
+                    )
+                    live_fill_ts = now + (live_res.latency_ms / 1000.0)
+                    self._apply_taker_outcome(
+                        fill_ts=live_fill_ts,
+                        now=now,
+                        action=action,
+                        want=want,
+                        is_buy=True,
+                        filled=live_res.filled_shares,
+                        vwap=live_res.avg_price,
+                        reject_reason=live_res.reject_reason,
+                        fee_override=live_res.fee_usd,
+                    )
+                    if live_res.filled_shares > 1e-6:
+                        # Synchronously persist real-money position to live.json immediately so a
+                        # crash/OOM 1ms later can never restart with 0 shares and double-buy.
+                        self._write_live(live_fill_ts, spot, book_up, book_down)
+                        self.flush_live()
             elif (
                 async_taker_delay
                 and bool(config.PARAMS.get("TAKER_REAL_DELAY_CHECK", True))
@@ -2428,8 +2465,8 @@ class PaperRunner:
         self.last_record = dict(record)
         self._recent_records.append(dict(record))
             
-        # Update circuit breaker metrics & total cumulative PnL
-        self.circuit_breaker.record_round_result(net_pnl, is_traded, self.window_end)
+        # Update circuit breaker metrics & total cumulative PnL (attribute to window_start day so 23:55 stays on its own day)
+        self.circuit_breaker.record_round_result(net_pnl, is_traded, self.window_start or self.window_end)
         if is_traded:
             self.total_pnl += net_pnl
 

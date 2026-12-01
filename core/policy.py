@@ -92,18 +92,24 @@ def _effective_adverse_spot_thresh(live_vol: float, params: Dict[str, float]) ->
 
 def _walk_ask_vwap(book: OrderBook, size: float) -> tuple:
     """Compute visible L2 ask (filled, vwap, worst_px) BEFORE submitting a Taker IOC."""
+    if not math.isfinite(float(size)) or float(size) <= 0.0:
+        return 0.0, 0.0, 0.0
     filled = 0.0
     notional = 0.0
     worst_px = 0.0
     for px, sz in (getattr(book, "asks", None) or []):
         if filled >= size - 1e-9:
             break
-        take = min(size - filled, float(sz))
+        fpx = float(px)
+        fsz = float(sz)
+        if not (math.isfinite(fpx) and math.isfinite(fsz)) or not (0.0 < fpx < 1.0) or fsz <= 0.0:
+            continue
+        take = min(size - filled, fsz)
         if take <= 0.0:
             continue
         filled += take
-        notional += take * float(px)
-        worst_px = float(px)
+        notional += take * fpx
+        worst_px = fpx
     if filled <= 1e-9:
         return 0.0, 0.0, 0.0
     return filled, notional / filled, worst_px
@@ -111,16 +117,21 @@ def _walk_ask_vwap(book: OrderBook, size: float) -> tuple:
 
 def _walk_bid_vwap(book: OrderBook, size: float, min_px: float = 0.0) -> tuple:
     """Compute visible L2 bid (filled, vwap, worst_px) at or above `min_px` before Taker sell IOC."""
+    if not math.isfinite(float(size)) or float(size) <= 0.0:
+        return 0.0, 0.0, 0.0
     filled = 0.0
     notional = 0.0
     worst_px = 0.0
     for px, sz in (getattr(book, "bids", None) or []):
         fpx = float(px)
+        fsz = float(sz)
+        if not (math.isfinite(fpx) and math.isfinite(fsz)) or not (0.0 < fpx < 1.0) or fsz <= 0.0:
+            continue
         if fpx < min_px - 1e-6:
             break
         if filled >= size - 1e-9:
             break
-        take = min(size - filled, float(sz))
+        take = min(size - filled, fsz)
         if take <= 0.0:
             continue
         filled += take
@@ -153,12 +164,17 @@ def _compute_ioc_buy_limit(
     natively on the venue CLOB, while rejecting multi-level sweeps whose worst
     price violates `max_cap_px` or leaves no positive-edge limit tick.
     """
-    ioc_slip = max(0.0, float(params.get("TAKER_IOC_SLIPPAGE_TICKS", 0.04)))
-    if min_sweep_px is not None and float(min_sweep_px) > max_cap_px + 1e-6:
+    if not (math.isfinite(float(sig_px)) and math.isfinite(float(p_side)) and math.isfinite(float(max_cap_px))):
         return None
+    if sig_px <= 0.0 or max_cap_px < 0.01:
+        return None
+    ioc_slip = max(0.0, float(params.get("TAKER_IOC_SLIPPAGE_TICKS", 0.04)))
+    if min_sweep_px is not None:
+        if not math.isfinite(float(min_sweep_px)) or float(min_sweep_px) > max_cap_px + 1e-6:
+            return None
     floor_px = max(sig_px, float(min_sweep_px or 0.0))
-    floor_tick = min(0.99, max_cap_px, math.ceil(floor_px * 100.0 - 1e-9) / 100.0)
-    cap = min(0.99, max_cap_px, max(floor_tick, round(sig_px + ioc_slip, 2)))
+    floor_tick = max(0.01, min(0.99, max_cap_px, math.ceil(floor_px * 100.0 - 1e-9) / 100.0))
+    cap = max(floor_tick, min(0.99, max_cap_px, round(sig_px + ioc_slip, 2)))
     c_hi = int(round(cap * 100))
     c_lo = max(1, int(round(floor_tick * 100)))
     for c in range(c_hi, c_lo - 1, -1):
@@ -175,22 +191,12 @@ def _compute_ioc_buy_limit(
         )
         if (p_side - (p + f_p)) >= req - 1e-6:
             return p
-    # Fallback only if rounding floor_tick itself still yields strictly positive post-fee edge
-    # (never emit a negative-EV limit price above fair value; allows already-VWAP-verified multi-level
-    # sweeps at floor_tick with zero extra slippage, while blocking extra slippage above max_cost_per_share).
+    # Fallback only if floor_tick itself obeys ALL hard caps (max_pair_cost & max_cost_per_share
+    # are NEVER waived, even on multi-level sweeps, so a thin L1 vanish can never breach budget/breakeven).
     f_fl = taker_fee_per_share(floor_tick, fee_rate)
     if max_pair_cost is not None and (held_basis + floor_tick + f_fl > max_pair_cost + 1e-6):
         return None
-    is_verified_multilevel_floor = (
-        min_sweep_px is not None
-        and float(min_sweep_px) > sig_px + 1e-6
-        and abs(floor_tick - min(0.99, max_cap_px, math.ceil(float(min_sweep_px) * 100.0 - 1e-9) / 100.0)) <= 1e-6
-    )
-    if (
-        max_cost_per_share is not None
-        and not is_verified_multilevel_floor
-        and (floor_tick + f_fl > max_cost_per_share + 1e-6)
-    ):
+    if max_cost_per_share is not None and (floor_tick + f_fl > max_cost_per_share + 1e-6):
         return None
     if (p_side - (floor_tick + f_fl)) > 1e-6:
         return round(floor_tick, 2)
@@ -692,6 +698,7 @@ def _plan_inventory_management(
             and flip_spot_ok
             and flips_used < max_flips
             and (flip_allow_multi or opp_shares < 1e-4)
+            and books_ok
             and opp_book_valid
             and dual_books_consistent
             and p_fair_held <= float(params.get("FLIP_MAX_HELD_PROB", 0.42))

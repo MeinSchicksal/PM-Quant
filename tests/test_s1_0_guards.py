@@ -210,6 +210,7 @@ class TestS10LiveExecutorAndInfra(unittest.TestCase):
                     client=_StubClobClient(exc=TimeoutError("CLOB HTTP timeout")),
                     kill_switch_path=tmp_p / "KS1",
                     shadow_log_path=tmp_p / "sh1.jsonl",
+                    state_path=tmp_p / "st1.json",
                 )
                 r = ex_to.execute_fak_buy(
                     token_id="tok_u", side="Up", size=5.0, limit_price=0.50,
@@ -227,6 +228,7 @@ class TestS10LiveExecutorAndInfra(unittest.TestCase):
                     client=_StubClobClient(response={"filled_shares": 0.0, "status": "unfilled"}),
                     kill_switch_path=tmp_p / "KS2",
                     shadow_log_path=tmp_p / "sh2.jsonl",
+                    state_path=tmp_p / "st2.json",
                 )
                 for i in range(20):
                     ex_deg.execute_fak_buy(

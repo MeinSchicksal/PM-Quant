@@ -217,8 +217,8 @@ class TestV33PayoffWeightedEngine(unittest.TestCase):
         self.assertEqual(d_readd.size, 5.0)
 
     def test_flip_shares_steps_down_on_thin_top_level_when_breakeven_still_holds(self):
-        """When L1 ask is thin and L2 raises VWAP slightly, step down if breakeven holds or block if not."""
-        book_dn = OrderBook(bids=[(0.46, 50.0)], asks=[(0.48, 5.0), (0.60, 20.0)], source_t=1000.0, received_at=1000.0)
+        """When L1 ask is thin and L2 raises VWAP slightly, allow only when worst-level limit still preserves breakeven."""
+        book_dn = OrderBook(bids=[(0.46, 50.0)], asks=[(0.48, 5.0), (0.55, 20.0)], source_t=1000.0, received_at=1000.0)
         book_up = OrderBook(bids=[(0.51, 50.0)], asks=[(0.53, 50.0)], source_t=1000.0, received_at=1000.0)
         p = dict(
             config.PARAMS,

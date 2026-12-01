@@ -6,6 +6,7 @@ Guards the account against catastrophic regime failure:
 3. "Reduce-only / Hedge-only" mode when active: strictly disables new Leg-1 entries,
    while permitting inventory-reducing hedges or unwinds.
 """
+import math
 import os
 import time
 import datetime
@@ -49,7 +50,7 @@ class CircuitBreaker:
         self.cooling_profits_left = 0
         self.is_tripped = False
         self.trip_reason = ""
-        self.current_day = self._get_day_str()
+        self.current_day = ""
 
     @staticmethod
     def _get_day_str(ts: float = None) -> str:
@@ -58,7 +59,11 @@ class CircuitBreaker:
 
     def _check_day_rollover(self, ts: float = None):
         today = self._get_day_str(ts)
-        if today != self.current_day:
+        # Bind on first observed timestamp; afterwards only roll strictly forward so stale timestamps
+        # can NEVER clear today's tripped hard drawdown breaker.
+        if not self.current_day:
+            self.current_day = today
+        elif today > self.current_day:
             self.current_day = today
             self.daily_pnl = 0.0
             self.daily_peak = 0.0
@@ -67,11 +72,15 @@ class CircuitBreaker:
 
     def current_drawdown(self) -> float:
         """Return current intraday drawdown from today's high-water mark (>= 0)."""
+        if not (math.isfinite(self.daily_peak) and math.isfinite(self.daily_pnl)):
+            return self.max_daily_drawdown_usd  # Fail-closed on corrupted NaN state
         return max(0.0, self.daily_peak - self.daily_pnl)
 
     def record_round_result(self, net_pnl: float, traded: bool, ts: float = None):
         """Update circuit breaker metrics upon completion of a trading window."""
         self._check_day_rollover(ts)
+        if not math.isfinite(float(net_pnl)):
+            return
         
         if not traded:
             # If round had no fills, tick down cooldown if cooling
@@ -217,7 +226,7 @@ class CircuitBreaker:
         self.cooling_profits_left = 0
         self.is_tripped = False
         self.trip_reason = ""
-        self.current_day = self._get_day_str()
+        self.current_day = ""
 
         # Sort chronologically
         sorted_recs = sorted(summary_records, key=lambda r: float(r.get("end") or r.get("start") or 0.0))

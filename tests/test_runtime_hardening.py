@@ -432,8 +432,9 @@ class TestV26PolicyUpgrades(unittest.TestCase):
         # 6 seconds later with no book change, connected WS within idle_reconnect_s stays live
         bk = ws.get_order_book(tok, max_age_s=3.0, now=1006.0)
         self.assertIsNotNone(bk)
-        self.assertAlmostEqual(bk.source_t, 1006.0, places=4)
-        self.assertAlmostEqual(bk.received_at, 1006.0, places=4)
+        # Real last book update timestamp is preserved (no forged `now` hiding stale books from Dead-Man Switch)
+        self.assertAlmostEqual(bk.source_t, 1000.0, places=4)
+        self.assertAlmostEqual(bk.received_at, 1000.0, places=4)
         # Once past idle_reconnect_s (25s), returns None to force HTTP fallback
         self.assertIsNone(ws.get_order_book(tok, max_age_s=3.0, now=1025.0))
 

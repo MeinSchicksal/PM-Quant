@@ -3,18 +3,15 @@
 Guarantees discrete lot conservation, throttles redundant order cancellation churn,
 and prevents overshooting residual inventory traps.
 """
+import math
 from typing import List, Optional, Tuple
 from .types import Order, Decision, Side
 
 
 def quantize_lots(raw_size: float, lot_size: float = 5.0, max_lots: int = 2) -> float:
-    """Quantize desired shares into discrete exchange lots.
-    
-    Guarantees:
-    - Never generates odd share counts (e.g., 6.0, 7.0, 2.5).
-    - Hard bounds output to {0.0, 5.0, 10.0} shares when lot_size=5.0 and max_lots=2.
-    - Immune to floating point imprecision (e.g. 4.999999).
-    """
+    """Quantize desired shares into discrete exchange lots."""
+    if not (math.isfinite(float(raw_size)) and math.isfinite(float(lot_size))) or lot_size <= 0.0:
+        return 0.0
     if raw_size < lot_size - 1e-4:
         return 0.0
     lots = int((raw_size + 1e-4) // lot_size)
@@ -23,11 +20,11 @@ def quantize_lots(raw_size: float, lot_size: float = 5.0, max_lots: int = 2) -> 
 
 
 def taker_fee_per_share(price: float, fee_rate: float = 0.07) -> float:
-    """Official Polymarket crypto taker fee per share: feeRate * p * (1 - p).
-
-    Peaks at p=0.5 and vanishes at certain outcomes. Maker orders pay zero.
-    """
-    return fee_rate * price * (1.0 - price)
+    """Official Polymarket crypto taker fee per share: feeRate * p * (1 - p)."""
+    if not (math.isfinite(float(price)) and math.isfinite(float(fee_rate))):
+        return 0.0
+    p = max(0.0, min(1.0, float(price)))
+    return max(0.0, float(fee_rate) * p * (1.0 - p))
 
 
 def is_order_diff_significant(

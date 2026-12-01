@@ -17,14 +17,11 @@ _T5_UNIT_STD_SCALE = math.sqrt(5.0 / 3.0)
 
 
 def student_t5_cdf(x: float, unit_variance: bool = False) -> float:
-    """Exact closed-form Student-t (df=5) CDF for fat-tailed BTC jump protection.
-
-    Strictly more conservative than Gaussian normal_cdf in the tails,
-    preventing thin-tail overconfidence during crypto volatility spikes.
-    When `unit_variance=True`, rescales x by sqrt(5/3) so the distribution has
-    unit variance matching the empirical realized volatility estimator while
-    preserving fat tails (fixes systematic mid-range under-confidence).
-    """
+    """Exact closed-form Student-t (df=5) CDF for fat-tailed BTC jump protection."""
+    if not math.isfinite(float(x)):
+        if math.isnan(float(x)):
+            return 0.5
+        return 1.0 if x > 0 else 0.0
     z = (x * _T5_UNIT_STD_SCALE) if unit_variance else x
     t = z / math.sqrt(5.0)
     theta = math.atan(t)
@@ -41,13 +38,22 @@ def estimate_fair_prob(
     unit_variance: bool = False,
 ) -> float:
     """Estimate fat-tailed settlement probability p_fair for Up winning (S_T >= S_0)."""
+    if not (
+        math.isfinite(float(spot))
+        and math.isfinite(float(open_price))
+        and math.isfinite(float(tau_s))
+        and math.isfinite(float(vol_bps))
+    ):
+        return 0.50
     if tau_s <= 0.5:
         return 0.99 if spot >= open_price else 0.01
     if open_price <= 0 or spot <= 0:
         return 0.50
-    sigma_tau = max(1e-5, (vol_bps / 10000.0) * math.sqrt(tau_s / 300.0))
+    sigma_tau = max(1e-5, (max(0.0, vol_bps) / 10000.0) * math.sqrt(tau_s / 300.0))
     d = math.log(spot / open_price) / sigma_tau
     prob = student_t5_cdf(d, unit_variance=unit_variance)
+    if not math.isfinite(prob):
+        return 0.50
     return max(0.01, min(0.99, round(prob, 4)))
 
 

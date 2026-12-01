@@ -310,11 +310,14 @@ class BinanceSpotWSClient(_BaseWSClient):
                 else:
                     px = _safe_float(row.get("last"), 0.0)
 
-        if px <= 0.0:
+        if not (1000.0 <= px <= 10_000_000.0):
             return False
         ts = time.time() if now is None else float(now)
         should_wake = False
         with self._lock:
+            # Reject single-tick spike glitches (>20% jump vs last valid price), matching REST guard
+            if self._price > 0.0 and abs(px - self._price) / self._price > 0.20:
+                return False
             self._price = px
             self._updated_t = ts
             self.msg_count += 1
@@ -326,7 +329,7 @@ class BinanceSpotWSClient(_BaseWSClient):
         return True
 
     def get_latest(self, max_age_s: float = 2.0, now: Optional[float] = None) -> Optional[Tuple[float, float, str]]:
-        """Return (price, updated_ts, source) if fresh (or live heartbeat on quiet book), else None."""
+        """Return (price, real_updated_ts, source) if fresh; never forge timestamp on stale heartbeat."""
         t = time.time() if now is None else float(now)
         with self._lock:
             if self._price <= 0.0 or self._updated_t <= 0.0:
@@ -339,7 +342,8 @@ class BinanceSpotWSClient(_BaseWSClient):
                 and (t - self._last_heartbeat_t) <= max_age_s
                 and (t - self._updated_t) <= self.idle_reconnect_s
             ):
-                return self._price, t, self._source
+                # Return genuine _updated_t so downstream Dead-Man Switch sees true price age
+                return self._price, self._updated_t, self._source
             return None
 
     async def _ws_worker(self):
@@ -679,12 +683,12 @@ class PolymarketBookWSClient(_BaseWSClient):
             for b in msg.get("bids") or []:
                 px = _safe_float(b.get("price"), -1.0)
                 sz = _safe_float(b.get("size"), 0.0)
-                if px > 0.0 and sz > 0.0:
+                if 0.0 < px < 1.0 and sz > 0.0:
                     bids[round(px, 6)] = sz
             for a in msg.get("asks") or []:
                 px = _safe_float(a.get("price"), -1.0)
                 sz = _safe_float(a.get("size"), 0.0)
-                if px > 0.0 and sz > 0.0:
+                if 0.0 < px < 1.0 and sz > 0.0:
                     asks[round(px, 6)] = sz
             ltp = msg.get("last_trade_price")
             ltp_f = _safe_float(ltp, -1.0) if ltp is not None else -1.0
@@ -737,7 +741,7 @@ class PolymarketBookWSClient(_BaseWSClient):
                     px = round(_safe_float(ch.get("price"), -1.0), 6)
                     sz = _safe_float(ch.get("size"), 0.0)
                     side = str(ch.get("side") or "").upper()
-                    if px <= 0.0:
+                    if not (0.0 < px < 1.0):
                         continue
                     book_side = st["bids"] if side == "BUY" else (st["asks"] if side == "SELL" else None)
                     if book_side is None:
@@ -832,7 +836,8 @@ class PolymarketBookWSClient(_BaseWSClient):
                 stream_age = t - last_alive
                 if stream_age > max(max_age_s, self.idle_reconnect_s):
                     return None
-                eff_t = t
+                # Preserve real last book update timestamp so Dead-Man Switch detects stale books honestly
+                eff_t = src_t
             else:
                 if (t - src_t) > max_age_s:
                     return None

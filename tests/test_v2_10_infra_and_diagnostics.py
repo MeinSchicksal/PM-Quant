@@ -630,7 +630,7 @@ class TestV210InfraAndDiagnostics(unittest.TestCase):
         self.assertIsNotNone(b1)
         self.assertIs(b1.bids, b2.bids)
         self.assertIs(b1.asks, b2.asks)
-        self.assertAlmostEqual(b2.source_t, t0 + 0.2, places=3)
+        self.assertAlmostEqual(b2.source_t, t0, places=3)
 
         # last_trade_price 仅更新最新成交价，不触发无谓重排
         cli.apply_message({

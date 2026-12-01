@@ -58,9 +58,8 @@ PM_WEB_USER=admin
 PM_WEB_PASS=CHANGE_ME_TO_A_STRONG_PASSWORD
 PM_PROXY=
 PM_TZ_OFFSET_HOURS=8
-# Spot WS provider: 强烈默认使用全球 BTC 定价中心 binance（避免 auto 切到 Kraken 等小所导致价格发现慢 1-5s 引发 Maker 逆向选择）
-# 可选备选: coinbase / okx / kraken / auto（仅在 Binance 不可达或做对照实验时手动切换）
-PM_SPOT_WS_PROVIDER=binance
+# Spot WS provider: 默认使用低延迟权威源 coinbase（爱尔兰/欧洲机房最优）；可选 binance / okx / kraken / auto
+PM_SPOT_WS_PROVIDER=coinbase
 
 # Optional external phone/IM alerting (leave blank to disable):
 # Telegram Bot:
@@ -75,23 +74,41 @@ PM_ALERT_WEBHOOK_URL=
 PM_BACKUP_RCLONE_REMOTE=
 EOF
     sudo chmod 600 /etc/pm-quant.env
-    echo "[ACTION REQUIRED] Edit /etc/pm-quant.env and set a strong PM_WEB_PASS."
+    echo "[ACTION REQUIRED] Edit /etc/pm-quant.env (engine-only secrets)."
 else
     echo "[OK] /etc/pm-quant.env already exists."
 fi
 
+if [ ! -f /etc/pm-quant-web.env ]; then
+    sudo tee /etc/pm-quant-web.env >/dev/null <<'EOF'
+# Web dashboard credentials ONLY (strictly isolated from live wallet private keys)
+PM_WEB_HOST=127.0.0.1
+PM_WEB_USER=admin
+PM_WEB_PASS=CHANGE_ME_TO_A_STRONG_PASSWORD
+PM_TZ_OFFSET_HOURS=8
+EOF
+    sudo chmod 600 /etc/pm-quant-web.env
+    echo "[ACTION REQUIRED] Edit /etc/pm-quant-web.env and set a strong PM_WEB_PASS."
+else
+    echo "[OK] /etc/pm-quant-web.env already exists."
+fi
+
 echo "=== [5/6] Installing version-agnostic off-peak ledger backup cron (keeps 30 days) ==="
 sudo mkdir -p "$BACKUP_DIR"
+sudo chmod 700 "$BACKUP_DIR"
 cat <<EOF | sudo tee /usr/local/bin/pm-quant-backup.sh >/dev/null
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 APP_DIR="${APP_DIR}"
 BACKUP_DIR="${BACKUP_DIR}"
 DAY="\$(date -u +%Y%m%d)"
 mkdir -p "\$BACKUP_DIR"
+chmod 700 "\$BACKUP_DIR"
+PM_BACKUP_RCLONE_REMOTE=""
 if [ -f /etc/pm-quant.env ]; then
-    # shellcheck disable=SC1091
-    set -a; source /etc/pm-quant.env; set +a
+    # Safe plain-text key extraction (never 'source' secret env files as root)
+    PM_BACKUP_RCLONE_REMOTE="\$(grep -E '^PM_BACKUP_RCLONE_REMOTE=' /etc/pm-quant.env | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)"
 fi
 for f in "\${APP_DIR}"/data/2_ledgers/*/summary.jsonl; do
     [ -f "\$f" ] || continue
@@ -101,7 +118,9 @@ for f in "\${APP_DIR}"/data/2_ledgers/*/summary.jsonl; do
 done
 find "\$BACKUP_DIR" -name 'summary_*.jsonl' -mtime +30 -delete
 if [ -n "\${PM_BACKUP_RCLONE_REMOTE:-}" ] && command -v rclone >/dev/null 2>&1; then
-    rclone copy "\$BACKUP_DIR" "\${PM_BACKUP_RCLONE_REMOTE}" --include "summary_*_\${DAY}.jsonl" >/dev/null 2>&1 || true
+    if ! rclone copy "\$BACKUP_DIR" "\${PM_BACKUP_RCLONE_REMOTE}" --include "summary_*_\${DAY}.jsonl" 2>&1 | logger -t pm-quant-backup; then
+        logger -p user.err -t pm-quant-backup "rclone off-site backup failed for DAY=\${DAY}"
+    fi
 fi
 EOF
 sudo chmod 750 /usr/local/bin/pm-quant-backup.sh

@@ -14,7 +14,8 @@ Environment="PYTHONUNBUFFERED=1"
 Environment="PM_WEB_HOST=127.0.0.1"
 Environment="PM_REQUIRE_AUTH=1"
 Environment="PM_TZ_OFFSET_HOURS=8"
-EnvironmentFile=-/etc/pm-quant.env
+# Security isolation: Web dashboard loads ONLY /etc/pm-quant-web.env (never /etc/pm-quant.env with live wallet keys)
+EnvironmentFile=/etc/pm-quant-web.env
 ExecStart=/opt/pm-quant/.venv/bin/python main.py web 8900 --no-browser
 Restart=always
 RestartSec=5
@@ -26,6 +27,10 @@ MemoryHigh=192M
 MemoryMax=288M
 MemorySwapMax=128M
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/pm-quant/data/4_runtime
 LimitNOFILE=4096
 
 StandardOutput=journal

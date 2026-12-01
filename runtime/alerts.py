@@ -11,6 +11,7 @@ trading pipeline.
 """
 import os
 import queue
+import re
 import socket
 import threading
 import time
@@ -18,6 +19,19 @@ import urllib.parse
 from typing import Dict, Optional
 
 import requests
+
+_REDACT_PATTERNS = (
+    (re.compile(r"bot\d+:[A-Za-z0-9_\-]+"), "bot<REDACTED>"),
+    (re.compile(r"(https?://)([^/@\s]+):([^/@\s]+)@"), r"\1<REDACTED>@"),
+    (re.compile(r"([?&](?:access_token|token|key|secret|sign)=)[^&\s]+", re.I), r"\1<REDACTED>"),
+)
+
+
+def _redact_secret(detail: str) -> str:
+    s = str(detail or "")
+    for pat, repl in _REDACT_PATTERNS:
+        s = pat.sub(repl, s)
+    return s[:160]
 
 _LOCK = threading.Lock()
 _LAST_SENT: Dict[str, float] = {}
@@ -53,7 +67,7 @@ def _log_alert_error(channel: str, detail: str):
         if (now_m - _LAST_ERR_LOG_T) < 60.0:
             return
         _LAST_ERR_LOG_T = now_m
-    print(f"[Alerts] Delivery warning ({channel}): {detail}")
+    print(f"[Alerts] Delivery warning ({channel}): {_redact_secret(detail)}")
 
 
 def is_alerting_configured() -> bool:
@@ -83,22 +97,21 @@ def _send_all(title: str, message: str, level: str):
             if resp.status_code >= 300:
                 _log_alert_error("telegram", f"HTTP {resp.status_code}")
         except Exception as exc:
-            _log_alert_error("telegram", str(exc)[:160])
+            _log_alert_error("telegram", f"{type(exc).__name__}: {exc}")
 
     bark_url = os.environ.get("PM_BARK_URL", "").strip().rstrip("/")
     if bark_url:
         try:
-            enc_title = urllib.parse.quote(full_title, safe="")
-            enc_body = urllib.parse.quote(message, safe="")
-            resp = requests.get(
-                f"{bark_url}/{enc_title}/{enc_body}",
+            resp = requests.post(
+                bark_url,
+                json={"title": full_title, "body": message},
                 proxies=proxies,
                 timeout=(3.0, 5.0),
             )
             if resp.status_code >= 300:
                 _log_alert_error("bark", f"HTTP {resp.status_code}")
         except Exception as exc:
-            _log_alert_error("bark", str(exc)[:160])
+            _log_alert_error("bark", f"{type(exc).__name__}: {exc}")
 
     hook_url = os.environ.get("PM_ALERT_WEBHOOK_URL", "").strip()
     if hook_url:
@@ -115,8 +128,17 @@ def _send_all(title: str, message: str, level: str):
             resp = requests.post(hook_url, json=payload, proxies=proxies, timeout=(3.0, 5.0))
             if resp.status_code >= 300:
                 _log_alert_error("webhook", f"HTTP {resp.status_code}")
+            elif "feishu.cn" in low or "larksuite.com" in low or "dingtalk.com" in low:
+                try:
+                    j = resp.json()
+                    if isinstance(j, dict):
+                        code = j.get("code", j.get("StatusCode", j.get("errcode", 0)))
+                        if code not in (0, "0", None):
+                            _log_alert_error("webhook", f"API error code={code}")
+                except Exception:
+                    pass
         except Exception as exc:
-            _log_alert_error("webhook", str(exc)[:160])
+            _log_alert_error("webhook", f"{type(exc).__name__}: {exc}")
 
 
 def _worker_loop():
@@ -167,4 +189,7 @@ def notify(
         _QUEUE.put_nowait((title, message, level))
         return True
     except queue.Full:
+        with _LOCK:
+            if _LAST_SENT.get(key) == ts:
+                _LAST_SENT.pop(key, None)
         return False
