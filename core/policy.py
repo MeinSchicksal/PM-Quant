@@ -850,7 +850,8 @@ def plan_decision(
     # 1. Watchdog: Circuit breaker (True reduce-only: permits inventory-reducing
     #    hedges / tail salvage on open positions, blocks all new entries)
     cb_enabled = bool(params.get("ENABLE_CIRCUIT_BREAKER", True))
-    cb_active = cb_enabled and (circuit_breaker_active or bool(params.get("CIRCUIT_BREAKER_ACTIVE", False)))
+    hard_halt = bool(params.get("HARD_HALT_ACTIVE", False))
+    cb_active = hard_halt or (cb_enabled and (circuit_breaker_active or bool(params.get("CIRCUIT_BREAKER_ACTIVE", False))))
 
     # 2. Fair probability evaluation (Asian 60s TWAP Brownian bridge)
     if p_fair is None:

@@ -200,6 +200,7 @@ class PaperRunner:
         self.ledger_dir = Path(ledger_dir) if ledger_dir else config.CURRENT_LEDGER_DIR
         self.live_executor = live_executor
         self.active_tokens: Dict[str, str] = {}
+        self._window_in_paper_cooling: bool = False
         self.summary_file = self.ledger_dir / "summary.jsonl"
         self.live_file = self.ledger_dir / "live.json"
         self.windows_dir = self.ledger_dir / "windows"
@@ -394,6 +395,7 @@ class PaperRunner:
         self.current_slug = slug
         self.window_start = start_t
         self.window_end = end_t
+        self._window_in_paper_cooling = (self.circuit_breaker.trading_mode(start_t) == "paper")
         self.open_price = open_px                                   # official Poly TWAP strike
         # The two reference chains have different opening prices. Keeping them
         # separate is what makes return_bps, delta_s and the chart honest.
@@ -1669,15 +1671,18 @@ class PaperRunner:
             self.min_opp_ask_seen = None
 
         cb_active, cb_reason = self.circuit_breaker.is_active(now)
+        hard_halt_active = False
         if not replay_mode:
             ks_path = getattr(self.live_executor, "kill_switch_path", None) if self.live_executor is not None else None
             if is_kill_switch_active(ks_path):
                 cb_active = True
+                hard_halt_active = True
                 cb_reason = "KILL_SWITCH 紧急开关已激活（只撤不开新仓）"
             elif self.live_executor is not None and self.live_executor.enabled:
                 exec_halted, exec_reason = self.live_executor.check_halt()
                 if exec_halted:
                     cb_active = True
+                    hard_halt_active = True
                     cb_reason = exec_reason
         # No artificial $10 floor: once the bankroll is exhausted the policy
         # must see the real (possibly negative) free balance after subtracting
@@ -1767,6 +1772,7 @@ class PaperRunner:
             FLIPS_USED=getattr(self, "flips_count", 0),
             HAS_WORKING_ORDERS=any(o.cancel_at is None and o.remaining > 1e-6 for o in self.working_orders),
             CIRCUIT_BREAKER_ACTIVE=cb_active,
+            HARD_HALT_ACTIVE=hard_halt_active,
             CIRCUIT_BREAKER_REASON=cb_reason,
             BASIS_READY=basis_ready,
             BASIS_ANOMALY_ACTIVE=bool(getattr(self, "_basis_anomaly_active", False)),
@@ -2307,6 +2313,25 @@ class PaperRunner:
         self.last_round_abs_move = self._compute_same_chain_abs_move(close_px, winner_source)
         is_traded = len(self.fills) > 0 or total_cost > 1e-4
 
+        # 模拟冷却期内的轮次：仅推进熔断器状态机（模拟盈利达标即恢复实盘），
+        # 不写入 summary.jsonl 账本、不计入累计真实盈亏、不落盘窗口回放包。
+        if getattr(self, "_window_in_paper_cooling", False):
+            self.circuit_breaker.record_round_result(net_pnl, is_traded, self.window_end)
+            if getattr(self, "pending_takers", None):
+                for pt in self.pending_takers:
+                    fut = pt.get("book_future")
+                    if fut is not None and hasattr(fut, "cancel"):
+                        try:
+                            fut.cancel()
+                        except Exception:
+                            pass
+            self.working_orders = []
+            self.pending_cancels = []
+            self.pending_takers = []
+            self._settled_slugs.add(self.current_slug)
+            self.last_record = {}
+            return
+
         # Attribution: the regime that permitted the first entry describes the
         # traded setup; otherwise fall back to the time-weighted dominant regime.
         if self.entry_regime:
@@ -2680,22 +2705,59 @@ class PaperRunner:
                 "ask_depth_5": round(sum(float(sz) for _, sz in asks[:5]), 1),
             }
 
+        in_paper_cooling = bool(getattr(self, "_window_in_paper_cooling", False))
         total_equity = self._initial_capital + self.total_pnl
-        unwind_pnl_live = float(getattr(self, "realized_unwind_pnl", 0.0) or 0.0)
-        net_pos_cash = self.pos_up.cash + self.pos_down.cash - unwind_pnl_live
-        pos_committed = max(0.0, net_pos_cash)
-        fee_rate_live = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
-        reserved_orders = (
-            sum(max(0.0, o.remaining) * o.price for o in self.working_orders if getattr(o, "is_buy", True))
-            + sum(max(0.0, o.remaining) * o.price for o in self.pending_cancels if getattr(o, "is_buy", True))
-            + sum(
-                max(0.0, float(pt["want"]))
-                * (float(pt["ioc_limit_px"]) + taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_live))
-                for pt in getattr(self, "pending_takers", [])
-                if pt.get("is_buy", True)
+        if in_paper_cooling:
+            # 模拟冷却期在看板上完全隐藏模拟成本与收益，不污染实时账面显示
+            pos_committed = 0.0
+            reserved_orders = 0.0
+            free_capital = total_equity
+            live_pos_up = {"shares": 0.0, "cash": 0.0, "avg_px": 0.0}
+            live_pos_dn = {"shares": 0.0, "cash": 0.0, "avg_px": 0.0}
+            live_working_orders = []
+            live_fills_count = 0
+            live_actions = []
+            live_insurance_paid = 0.0
+            live_unwind_pnl = 0.0
+            live_unwind_cost = 0.0
+            live_unwind_proc = 0.0
+        else:
+            unwind_pnl_live = float(getattr(self, "realized_unwind_pnl", 0.0) or 0.0)
+            net_pos_cash = self.pos_up.cash + self.pos_down.cash - unwind_pnl_live
+            pos_committed = max(0.0, net_pos_cash)
+            fee_rate_live = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
+            reserved_orders = (
+                sum(max(0.0, o.remaining) * o.price for o in self.working_orders if getattr(o, "is_buy", True))
+                + sum(max(0.0, o.remaining) * o.price for o in self.pending_cancels if getattr(o, "is_buy", True))
+                + sum(
+                    max(0.0, float(pt["want"]))
+                    * (float(pt["ioc_limit_px"]) + taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_live))
+                    for pt in getattr(self, "pending_takers", [])
+                    if pt.get("is_buy", True)
+                )
             )
-        )
-        free_capital = total_equity - net_pos_cash - reserved_orders
+            free_capital = total_equity - net_pos_cash - reserved_orders
+            live_pos_up = {"shares": self.pos_up.shares, "cash": round(self.pos_up.cash, 4), "avg_px": round(self.pos_up.avg_price, 4)}
+            live_pos_dn = {"shares": self.pos_down.shares, "cash": round(self.pos_down.cash, 4), "avg_px": round(self.pos_down.avg_price, 4)}
+            live_working_orders = [
+                {
+                    "id": o.id,
+                    "side": o.side,
+                    "price": o.price,
+                    "size": o.remaining,
+                    "purpose": o.purpose,
+                    "placed_at": o.placed_at,
+                    "queue_ahead": round(self.matcher.queue_ahead.get(o.id, 0.0), 1),
+                    "wait_s": round(max(0.0, now - (o.placed_at or now)), 1),
+                }
+                for o in self.working_orders if o.remaining > 1e-6
+            ]
+            live_fills_count = len(self.fills)
+            live_actions = self.actions
+            live_insurance_paid = round(self.insurance_paid, 4)
+            live_unwind_pnl = round(unwind_pnl_live, 4)
+            live_unwind_cost = round(getattr(self, "unwind_cost_basis", 0.0), 4)
+            live_unwind_proc = round(getattr(self, "unwind_proceeds", 0.0), 4)
 
         state = {
             "batch_id": config.BATCH_ID,
@@ -2738,27 +2800,16 @@ class PaperRunner:
             "price_history": self.price_history,
             "book_up": _book_snap(book_up),
             "book_down": _book_snap(book_down),
-            "working_orders": [
-                {
-                    "id": o.id,
-                    "side": o.side,
-                    "price": o.price,
-                    "size": o.remaining,
-                    "purpose": o.purpose,
-                    "placed_at": o.placed_at,
-                    "queue_ahead": round(self.matcher.queue_ahead.get(o.id, 0.0), 1),
-                    "wait_s": round(max(0.0, now - (o.placed_at or now)), 1),
-                }
-                for o in self.working_orders if o.remaining > 1e-6
-            ],
-            "pos_up": {"shares": self.pos_up.shares, "cash": round(self.pos_up.cash, 4), "avg_px": round(self.pos_up.avg_price, 4)},
-            "pos_down": {"shares": self.pos_down.shares, "cash": round(self.pos_down.cash, 4), "avg_px": round(self.pos_down.avg_price, 4)},
-            "fills_count": len(self.fills),
-            "actions": self.actions,
-            "insurance_paid": round(self.insurance_paid, 4),
-            "realized_unwind_pnl": round(getattr(self, "realized_unwind_pnl", 0.0), 4),
-            "unwind_cost_basis": round(getattr(self, "unwind_cost_basis", 0.0), 4),
-            "unwind_proceeds": round(getattr(self, "unwind_proceeds", 0.0), 4),
+            "paper_cooling_hidden": in_paper_cooling,
+            "working_orders": live_working_orders,
+            "pos_up": live_pos_up,
+            "pos_down": live_pos_dn,
+            "fills_count": live_fills_count,
+            "actions": live_actions,
+            "insurance_paid": live_insurance_paid,
+            "realized_unwind_pnl": live_unwind_pnl,
+            "unwind_cost_basis": live_unwind_cost,
+            "unwind_proceeds": live_unwind_proc,
             "window_unwound": bool(getattr(self, "window_unwound", False)),
             "basis_anomaly_active": bool(getattr(self, "_basis_anomaly_active", False)),
             "basis_dev_usd": round(float(getattr(self, "_last_basis_dev_usd", 0.0) or 0.0), 2),

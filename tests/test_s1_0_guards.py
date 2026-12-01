@@ -332,6 +332,65 @@ class TestS10LiveExecutorAndInfra(unittest.TestCase):
             self.assertAlmostEqual(summary["fill_rate_pct"], 100.0, places=1)
             self.assertAlmostEqual(summary["avg_slippage"], 0.01, places=4)
 
+    def test_paper_cooling_hides_live_cost_pnl_skips_ledger_and_does_not_trip_daily_dd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            runner = PaperRunner(ledger_dir=tmp_p / "ledger")
+            t0 = 1800000000.0
+            # 3 real consecutive losses (-$2 each = -$6 total) -> enter paper cooling
+            for i in range(3):
+                runner.circuit_breaker.record_round_result(-2.0, True, t0 + i * 300.0)
+            self.assertEqual(runner.circuit_breaker.trading_mode(t0 + 900.0), "paper")
+            self.assertAlmostEqual(runner.circuit_breaker.daily_pnl, -6.0, places=4)
+
+            # Cooling Round 1: simulated fill must be hidden in live.json and huge simulated loss must NOT trip $50 DD or write ledger
+            runner.start_window("btc-updown-5m-1800000900", t0 + 900.0, t0 + 1200.0, 100000.0)
+            self.assertTrue(runner._window_in_paper_cooling)
+            spot = _spot(price=100120.0, open_price=100000.0, vol=14.0, vel=0.5, t=t0 + 1000.0)
+            runner.step(t0 + 1000.0, spot, _book(0.49, 0.50, t=t0 + 1000.0), _book(0.49, 0.50, t=t0 + 1000.0), replay_mode=False)
+            self.assertGreater(runner.pos_up.shares, 0.0, "Internal paper simulation should still run")
+
+            live = json.loads((tmp_p / "ledger" / "live.json").read_text(encoding="utf-8"))
+            self.assertTrue(live["paper_cooling_hidden"])
+            self.assertAlmostEqual(live["committed_cost"], 0.0, places=4)
+            self.assertAlmostEqual(live["pos_up"]["shares"], 0.0, places=4)
+            self.assertAlmostEqual(live["pos_up"]["cash"], 0.0, places=4)
+            self.assertEqual(live["fills_count"], 0)
+            self.assertEqual(live["actions"], [])
+
+            # Artificially inflate simulated loss past $50 and close window as a loss
+            runner.pos_up.cash = 60.0
+            runner.close_window(99800.0, official_winner="Down", winner_source="gamma")
+            self.assertFalse(runner.summary_file.exists(), "Paper cooling round must NOT write summary.jsonl")
+            self.assertEqual(list(runner.windows_dir.glob("*.json.gz")), [], "Paper cooling round must NOT archive window gz")
+            self.assertAlmostEqual(runner.total_pnl, 0.0, places=4)
+            self.assertAlmostEqual(runner.circuit_breaker.daily_pnl, -6.0, places=4)
+            self.assertFalse(runner.circuit_breaker.is_tripped, "Simulated cooling loss must NOT trip real $50 DD breaker")
+            self.assertEqual(runner.circuit_breaker.trading_mode(t0 + 1200.0), "paper")
+
+            # Cooling Round 2: simulated win releases paper cooling back to live, still NOT written to ledger
+            runner.start_window("btc-updown-5m-1800001200", t0 + 1200.0, t0 + 1500.0, 100000.0)
+            spot2 = _spot(price=100120.0, open_price=100000.0, vol=14.0, vel=0.5, t=t0 + 1300.0)
+            runner.step(t0 + 1300.0, spot2, _book(0.49, 0.50, t=t0 + 1300.0), _book(0.49, 0.50, t=t0 + 1300.0), replay_mode=False)
+            runner.close_window(100200.0, official_winner="Up", winner_source="gamma")
+            self.assertFalse(runner.summary_file.exists(), "Simulated win in cooling must NOT write summary.jsonl")
+            self.assertAlmostEqual(runner.total_pnl, 0.0, places=4)
+            self.assertEqual(runner.circuit_breaker.trading_mode(t0 + 1500.0), "live")
+
+    def test_hard_halt_kill_switch_blocks_even_when_circuit_breaker_disabled(self):
+        p = dict(
+            config.PARAMS,
+            ENABLE_CIRCUIT_BREAKER=False,
+            HARD_HALT_ACTIVE=True,
+            AVAILABLE_CAPITAL=100.0,
+            BASIS_READY=True,
+        )
+        dec = plan_decision(
+            Position(), Position(), _book(0.49, 0.50), _book(0.49, 0.50),
+            _spot(price=100120.0, vel=0.5), tau_s=150.0, params=p, p_fair=0.72, entries_count=0,
+        )
+        self.assertEqual(dec.action, "wait")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,18 @@ class CircuitBreaker:
                     self.consecutive_losses = 0
             return
 
+        # 模拟冷却期内的虚拟盈亏绝不污染真钱当日盈亏与 $50 日亏硬熔断；
+        # 仅用于在模拟严格盈利达标后解除冷却恢复实盘。
+        if self.cooling_mode == "paper" and self.paper_cooling:
+            if net_pnl > 1e-4:
+                self.cooling_profits_left -= 1
+                if self.cooling_profits_left <= 0:
+                    self.paper_cooling = False
+                    self.cooling_profits_left = 0
+                    self.consecutive_losses = 0
+                    self.trip_reason = ""
+            return
+
         self.daily_pnl += net_pnl
         if self.daily_pnl > self.daily_peak:
             self.daily_peak = self.daily_pnl
@@ -102,15 +114,7 @@ class CircuitBreaker:
                     self.trip_reason = f"Loss streak: {self.consecutive_losses} consecutive losing rounds"
         else:
             self.consecutive_losses = 0
-            if self.cooling_mode == "paper":
-                # 模拟盈利达标后恢复实盘（仅严格盈利 >0 计入，保本/持平不解除）
-                if self.paper_cooling and net_pnl > 1e-4:
-                    self.cooling_profits_left -= 1
-                    if self.cooling_profits_left <= 0:
-                        self.paper_cooling = False
-                        self.cooling_profits_left = 0
-                        self.trip_reason = ""
-            elif self.cooling_rounds_left > 0:
+            if self.cooling_rounds_left > 0:
                 self.cooling_rounds_left -= 1
 
         # Check account-level intraday high-water-mark drawdown limit
