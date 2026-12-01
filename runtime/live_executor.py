@@ -291,9 +291,19 @@ class LiveExecutor:
                     # Official Polymarket CLOB API always returns Polygon USDC.e in 6-decimal atomic micro-units
                     if raw is not None and raw >= 0.0:
                         bal_usd = raw / 1e6
-                    raw_allow = _parse_finite_float(resp.get("allowance"))
-                    if raw_allow is not None and raw_allow >= 0.0:
-                        allow_usd = raw_allow / 1e6
+                    # Official API returns plural `allowances` dict (spender -> micro-USDC); also support singular `allowance`
+                    allowances_map = resp.get("allowances")
+                    if isinstance(allowances_map, dict) and allowances_map:
+                        parsed_allows = [
+                            v / 1e6 for v in (_parse_finite_float(x) for x in allowances_map.values())
+                            if v is not None and v >= 0.0
+                        ]
+                        if parsed_allows:
+                            allow_usd = max(parsed_allows)
+                    else:
+                        raw_allow = _parse_finite_float(resp.get("allowance"))
+                        if raw_allow is not None and raw_allow >= 0.0:
+                            allow_usd = raw_allow / 1e6
         except Exception as exc:
             self._balance_fail_streak += 1
             if self._balance_fail_streak >= 2 or self.last_usdc_balance is None:
@@ -507,7 +517,7 @@ class LiveExecutor:
         # Detect atomic 6-decimal integer scale (e.g. takingAmount="5000000" for 5 shares)
         if filled is not None and filled > max(want_shares * 100.0, 1000.0):
             filled = filled / 1e6
-            if making_amt is not None and making_amt > max(want_shares * 100.0, 1000.0):
+            if making_amt is not None:
                 making_amt = making_amt / 1e6
 
         if filled is not None and filled > 1e-6:

@@ -329,20 +329,12 @@ class BinanceSpotWSClient(_BaseWSClient):
         return True
 
     def get_latest(self, max_age_s: float = 2.0, now: Optional[float] = None) -> Optional[Tuple[float, float, str]]:
-        """Return (price, real_updated_ts, source) if fresh; never forge timestamp on stale heartbeat."""
+        """Return (price, real_updated_ts, source) ONLY if price itself is within max_age_s; else None (REST fallback)."""
         t = time.time() if now is None else float(now)
         with self._lock:
             if self._price <= 0.0 or self._updated_t <= 0.0:
                 return None
             if (t - self._updated_t) <= max_age_s:
-                return self._price, self._updated_t, self._source
-            if (
-                self.connected
-                and self._last_heartbeat_t > 0.0
-                and (t - self._last_heartbeat_t) <= max_age_s
-                and (t - self._updated_t) <= self.idle_reconnect_s
-            ):
-                # Return genuine _updated_t so downstream Dead-Man Switch sees true price age
                 return self._price, self._updated_t, self._source
             return None
 
@@ -822,14 +814,14 @@ class PolymarketBookWSClient(_BaseWSClient):
             if min_source_t is not None and src_t < float(min_source_t) - 1e-6:
                 return None
             if self.connected:
-                if require_recent_msg:
-                    # Validate freshness of THIS specific token, not unrelated prewarmed tokens
-                    if (t - src_t) > max_age_s:
-                        return None
                 # Tight single-token freeze guard (10s) so silent per-token drops trigger fast resubscribe + REST fallback
                 if src_t > 0.0 and (t - src_t) > max(max_age_s, 10.0):
                     # 单 Token 静默断流时主动触发原地重订自愈，避免整窗永久退化为慢速 REST 轮询
                     self._schedule_token_resubscribe_locked(str(token_id), t)
+                    return None
+                # Enforce real book freshness against max_age_s so quiet books refresh via REST instead of
+                # returning stale snapshots that falsely trip the 3s Dead-Man Switch.
+                if (t - src_t) > max_age_s:
                     return None
                 # Live WS stream: validate connection-level liveness (msg or pong) against idle watchdog
                 last_alive = max(float(self._last_ws_msg_t or 0.0), float(self._last_pong_t or 0.0), src_t)

@@ -136,7 +136,7 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 
 echo "=== Done! Next steps: ==="
-echo "1. Edit /etc/pm-quant.env (set strong PM_WEB_PASS + optional Telegram/Bark/Webhook alerts)."
+echo "1. Edit /etc/pm-quant-web.env (set strong PM_WEB_PASS) and /etc/pm-quant.env (engine alerts/live keys)."
 echo "2. Recommended isolated deployment:"
 echo "   sudo cp deploy/pm-quant-engine.service deploy/pm-quant-web.service /etc/systemd/system/"
 echo "   sudo systemctl daemon-reload && sudo systemctl enable --now pm-quant-engine pm-quant-web"

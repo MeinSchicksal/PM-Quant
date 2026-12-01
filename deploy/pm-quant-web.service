@@ -30,7 +30,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/opt/pm-quant/data/4_runtime
+ReadWritePaths=/opt/pm-quant/data/1_market /opt/pm-quant/data/2_ledgers /opt/pm-quant/data/4_runtime
 LimitNOFILE=4096
 
 StandardOutput=journal

@@ -2031,8 +2031,8 @@ class PaperRunner:
                 and self.live_executor.enabled
                 and not replay_mode
                 and not getattr(self, "_window_in_paper_cooling", False)
-                and self.circuit_breaker.trading_mode(now) == "live"
             ):
+                # Once a window starts in live mode, NEVER fall through to paper matching mid-window.
                 if not is_buy:
                     # Live sell/unwind is not implemented; NEVER silently fall through to paper fill!
                     self._apply_taker_outcome(

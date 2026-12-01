@@ -55,28 +55,41 @@ class CircuitBreaker:
         self.is_tripped = False
         self.trip_reason = ""
         self.current_day = ""
+        self._replaying_summary = False
 
     def _save_cooling_release(self, released_at: Optional[float]):
-        """Persist paper_cooling release timestamp so restarts / reconcile rebuilds keep unlocked state."""
-        if self.state_path is None:
+        """Persist chronological paper_cooling release timestamps so restarts / reconcile rebuilds replay cleanly."""
+        if self.state_path is None or self._replaying_summary:
             return
         try:
+            existing = self._load_cooling_releases()
+            if released_at is not None and math.isfinite(float(released_at)):
+                existing.append(float(released_at))
+                existing = sorted(set(existing))[-64:]
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"released_at": released_at}), encoding="utf-8")
+            tmp.write_text(json.dumps({"releases": existing}), encoding="utf-8")
             os.replace(tmp, self.state_path)
         except OSError:
             pass
 
-    def _load_cooling_release(self) -> Optional[float]:
+    def _load_cooling_releases(self) -> List[float]:
         if self.state_path is None or not self.state_path.exists():
-            return None
+            return []
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            val = raw.get("released_at") if isinstance(raw, dict) else None
-            return float(val) if val is not None and math.isfinite(float(val)) else None
+            if not isinstance(raw, dict):
+                return []
+            out: List[float] = []
+            if isinstance(raw.get("releases"), list):
+                for v in raw["releases"]:
+                    if v is not None and math.isfinite(float(v)):
+                        out.append(float(v))
+            elif raw.get("released_at") is not None and math.isfinite(float(raw["released_at"])):
+                out.append(float(raw["released_at"]))
+            return sorted(set(out))
         except Exception:
-            return None
+            return []
 
     @staticmethod
     def _get_day_str(ts: float = None) -> str:
@@ -255,24 +268,34 @@ class CircuitBreaker:
         self.trip_reason = ""
         self.current_day = ""
 
-        # Sort chronologically
-        sorted_recs = sorted(summary_records, key=lambda r: float(r.get("end") or r.get("start") or 0.0))
-        last_ts = 0.0
-        for rec in sorted_recs:
-            t = float(rec.get("end") or rec.get("start") or time.time())
-            if t > last_ts:
-                last_ts = t
-            pnl = float(rec.get("net_pnl", 0.0))
-            traded = bool(rec.get("traded"))
-            self.record_round_result(pnl, traded=traded, ts=t)
-        rel_ts = self._load_cooling_release()
-        if (
-            self.cooling_mode == "paper"
-            and self.paper_cooling
-            and rel_ts is not None
-            and rel_ts >= last_ts - 1e-6
-        ):
-            self.paper_cooling = False
-            self.cooling_profits_left = 0
-            self.consecutive_losses = 0
-            self.trip_reason = ""
+        # Sort chronologically by start (fallback end) matching close_window() day attribution
+        sorted_recs = sorted(summary_records, key=lambda r: float(r.get("start") or r.get("end") or 0.0))
+        releases = self._load_cooling_releases()
+        rel_idx = 0
+        self._replaying_summary = True
+        try:
+            for rec in sorted_recs:
+                t_start = float(rec.get("start") or rec.get("end") or time.time())
+                t_end = float(rec.get("end") or t_start)
+                # Apply any persisted paper_cooling release that happened BEFORE this real summary round
+                while rel_idx < len(releases) and releases[rel_idx] <= t_start + 1e-6:
+                    if self.cooling_mode == "paper" and self.paper_cooling:
+                        self.paper_cooling = False
+                        self.cooling_profits_left = 0
+                        self.consecutive_losses = 0
+                        self.trip_reason = ""
+                    rel_idx += 1
+                pnl = float(rec.get("net_pnl", 0.0))
+                traded = bool(rec.get("traded"))
+                self.record_round_result(pnl, traded=traded, ts=t_start)
+                # Also advance releases that happened right after this round ended
+                while rel_idx < len(releases) and releases[rel_idx] <= t_end + 1e-6:
+                    rel_idx += 1
+            # Finally apply any release that occurred after the very last summary record
+            if self.cooling_mode == "paper" and self.paper_cooling and rel_idx < len(releases):
+                self.paper_cooling = False
+                self.cooling_profits_left = 0
+                self.consecutive_losses = 0
+                self.trip_reason = ""
+        finally:
+            self._replaying_summary = False

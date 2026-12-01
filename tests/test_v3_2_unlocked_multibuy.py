@@ -185,14 +185,15 @@ class TestV32UnlockedMultibuy(unittest.TestCase):
         self.assertTrue(ws.apply_message({"type": "ticker", "best_bid": "60000", "best_ask": "60002"}, now=1000.0))
         ws.connected = True
         # Heartbeat arrives during a quiet market; should not emit a price tick,
-        # but must keep get_latest() alive as long as heartbeat is fresh.
+        # and must NOT forge a stale price (> max_age_s) as fresh (forces REST check instead).
         self.assertFalse(ws.apply_message({"type": "heartbeat"}, now=1003.5))
-        latest = ws.get_latest(max_age_s=2.0, now=1004.0)
-        self.assertIsNotNone(latest)
-        self.assertAlmostEqual(latest[0], 60001.0)
-        self.assertEqual(latest[2], "coinbase_ws")
+        fresh = ws.get_latest(max_age_s=2.0, now=1001.5)
+        self.assertIsNotNone(fresh)
+        self.assertAlmostEqual(fresh[0], 60001.0)
+        self.assertEqual(fresh[2], "coinbase_ws")
+        self.assertIsNone(ws.get_latest(max_age_s=2.0, now=1004.0))
 
-        # Expired heartbeat or disconnected socket returns None
+        # Expired or disconnected socket returns None
         self.assertIsNone(ws.get_latest(max_age_s=2.0, now=1007.0))
         ws.connected = False
         self.assertIsNone(ws.get_latest(max_age_s=2.0, now=1004.0))

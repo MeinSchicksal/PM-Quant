@@ -429,13 +429,13 @@ class TestV26PolicyUpgrades(unittest.TestCase):
             "bids": [{"price": "0.49", "size": "100"}],
             "asks": [{"price": "0.51", "size": "100"}],
         }], now=1000.0)
-        # 6 seconds later with no book change, connected WS within idle_reconnect_s stays live
-        bk = ws.get_order_book(tok, max_age_s=3.0, now=1006.0)
+        # Within max_age_s (2.5s <= 3.0s): returns real book with genuine timestamp
+        bk = ws.get_order_book(tok, max_age_s=3.0, now=1002.5)
         self.assertIsNotNone(bk)
-        # Real last book update timestamp is preserved (no forged `now` hiding stale books from Dead-Man Switch)
         self.assertAlmostEqual(bk.source_t, 1000.0, places=4)
         self.assertAlmostEqual(bk.received_at, 1000.0, places=4)
-        # Once past idle_reconnect_s (25s), returns None to force HTTP fallback
+        # Beyond max_age_s (6s > 3s): returns None to force fresh HTTP REST verification
+        self.assertIsNone(ws.get_order_book(tok, max_age_s=3.0, now=1006.0))
         self.assertIsNone(ws.get_order_book(tok, max_age_s=3.0, now=1025.0))
 
     def test_secondary_entry_cooldown_blocks_instant_double_tap(self):
@@ -918,9 +918,9 @@ class TestProductionHardeningV28(unittest.TestCase):
         }], now=1000.0)
         ws.connected = True
         ws._last_pong_t = 1004.5
-        # Quiet connected book stays live for regular 10Hz ticks thanks to pong keepalive
-        self.assertIsNotNone(ws.get_order_book(tok, max_age_s=3.0, now=1005.0, require_recent_msg=False))
-        # Delayed Taker verification requires recent book msg within 1.5s -> returns None to trigger REST check
+        # Within max_age_s (2.5s <= 3.0s) returns fresh book; beyond max_age_s (5.0s > 3.0s) forces REST refresh
+        self.assertIsNotNone(ws.get_order_book(tok, max_age_s=3.0, now=1002.5, require_recent_msg=False))
+        self.assertIsNone(ws.get_order_book(tok, max_age_s=3.0, now=1005.0, require_recent_msg=False))
         self.assertIsNone(ws.get_order_book(tok, max_age_s=1.5, now=1005.0, require_recent_msg=True))
 
 

@@ -97,13 +97,14 @@ class TestS10SecurityRedteamFixes(unittest.TestCase):
         # Out-of-range $1.0 and >20% spike $180000 must be rejected
         self.assertFalse(spot_ws.apply_message({"type": "ticker", "price": "1.0"}, now=1001.0))
         self.assertFalse(spot_ws.apply_message({"type": "ticker", "price": "180000.0"}, now=1001.0))
-        # Heartbeat must NOT forge price timestamp to `now`
+        # Heartbeat beyond max_age_s must return None (triggering REST refresh instead of stale snapshot)
         spot_ws._last_heartbeat_t = 1008.0
-        got = spot_ws.get_latest(max_age_s=2.0, now=1008.5)
-        self.assertIsNotNone(got)
-        self.assertAlmostEqual(got[1], 1000.0, places=2)
+        self.assertIsNone(spot_ws.get_latest(max_age_s=2.0, now=1008.5))
+        got_fresh = spot_ws.get_latest(max_age_s=2.0, now=1001.5)
+        self.assertIsNotNone(got_fresh)
+        self.assertAlmostEqual(got_fresh[1], 1000.0, places=2)
 
-        # PolyBookWSClient must reject px >= 1.0 and return real src_t
+        # PolyBookWSClient must reject px >= 1.0, return None when > max_age_s, and return real src_t when fresh
         book_ws = PolymarketBookWSClient()
         book_ws.connected = True
         book_ws._last_pong_t = 1008.0
@@ -113,7 +114,8 @@ class TestS10SecurityRedteamFixes(unittest.TestCase):
             "bids": [{"price": "0.48", "size": "20"}],
             "asks": [{"price": "0.52", "size": "20"}, {"price": "1.50", "size": "10"}],
         }, now=1000.0)
-        ob = book_ws.get_order_book("tok1", max_age_s=3.0, now=1008.0)
+        self.assertIsNone(book_ws.get_order_book("tok1", max_age_s=3.0, now=1008.0))
+        ob = book_ws.get_order_book("tok1", max_age_s=3.0, now=1002.0)
         self.assertIsNotNone(ob)
         self.assertEqual(len(ob.asks), 1)
         self.assertAlmostEqual(ob.source_t, 1000.0, places=2)
@@ -185,12 +187,20 @@ class TestS10SecurityRedteamFixes(unittest.TestCase):
             self.assertEqual(cb1.trading_mode(t0 + 1250), "live")
 
             # Restarting / rebuilding from summary.jsonl (which does NOT contain simulated rounds) MUST stay unlocked!
+            # AND subsequent real losses AFTER release MUST be counted into daily_pnl and trip $50 hard breaker!
+            summary_rows_after = summary_rows + [
+                {"start": t0 + 1500, "end": t0 + 1800, "net_pnl": -22.0, "traded": True},
+                {"start": t0 + 1800, "end": t0 + 2100, "net_pnl": -24.0, "traded": True},
+            ]
             cb2 = CircuitBreaker(
                 max_daily_drawdown_usd=50.0, loss_streak_cooling=3,
                 cooling_mode="paper", cooling_release_profits=1, state_path=st_path,
             )
-            cb2.load_from_summary(summary_rows)
-            self.assertEqual(cb2.trading_mode(t0 + 1300), "live")
+            cb2.load_from_summary(summary_rows_after)
+            # Total real loss = -6 + -22 + -24 = -$52 >= $50 -> MUST trip daily drawdown breaker!
+            self.assertAlmostEqual(cb2.daily_pnl, -52.0, places=4)
+            self.assertTrue(cb2.is_tripped)
+            self.assertEqual(cb2.trading_mode(t0 + 2150), "halted")
 
             # Clock offset > 1.5s must hard-halt new entries in runner.step()
             runner = PaperRunner(ledger_dir=Path(tmp) / "ledger")
