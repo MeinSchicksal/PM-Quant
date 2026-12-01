@@ -519,6 +519,14 @@ def _plan_inventory_management(
             bool(params.get("PYRAMID_ALLOW_AFTER_FLIP", False))
             and bool(params.get("ALLOW_REENTRY_AFTER_PAIR", True))
         )
+        raw_last_flip_inv = params.get("LAST_FLIP_SIDE")
+        # Direction-lock invariant: after a Flip (even a partial-fill Flip where net exposure
+        # remains on the original side), NEVER pyramid back into the abandoned side.
+        flip_side_ok = (
+            flips_used_inv == 0
+            or raw_last_flip_inv not in ("Up", "Down")
+            or held_side == raw_last_flip_inv
+        )
         entry_side_prob = params.get("ENTRY_SIDE_PROB")
         max_prob_drop = float(params.get("PYRAMID_MAX_PROB_DROP", 0.0) or 0.0)
         min_prob_gain = float(params.get("PYRAMID_MIN_PROB_GAIN", 0.0) or 0.0)
@@ -549,9 +557,10 @@ def _plan_inventory_management(
             and prob_not_deteriorated
             and prob_strengthened
             and chop_pyr_ok
+            and flip_side_ok
             and (allow_reentry_after_unwind or not window_unwound)
             and bool(params.get("ENABLE_PYRAMID_ADD", False))
-            and (allow_add_after_flip or opp_shares < 1e-4)
+            and (allow_add_after_flip or (opp_shares < 1e-4 and flips_used_inv == 0))
             and (held_shares + lot_size) <= max_net_shares_cap + 1e-4
             and (held_total_shares + lot_size) <= max_shares_cap + 1e-4
             and pyr_min_tau <= tau_s <= pyr_max_tau
@@ -559,7 +568,9 @@ def _plan_inventory_management(
             and held_book.spread <= pyr_max_spread + 1e-6
         ):
             p_min_px = float(params.get("PYRAMID_MIN_PRICE", 0.20))
-            p_max_px = float(params.get("PYRAMID_MAX_PRICE", 0.62))
+            p_max_px = float(params.get("PYRAMID_MAX_PRICE", 0.60))
+            if bool(params.get("PYRAMID_NO_AVERAGE_DOWN", False)) and held_basis > 1e-6:
+                p_min_px = max(p_min_px, held_basis - 1e-6)
             max_above_avg = params.get("PYRAMID_MAX_ABOVE_AVG")
             if max_above_avg is not None and held_basis > 1e-6:
                 p_max_px = min(p_max_px, held_basis + float(max_above_avg))

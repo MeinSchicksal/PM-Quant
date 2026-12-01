@@ -79,8 +79,8 @@ class TestV33PayoffWeightedEngine(unittest.TestCase):
             ENTRY_SIDE_PROB=0.60,
             SECONDS_SINCE_LAST_ENTRY=30.0,
         )
-        bu = _book(0.50, 0.51)
-        bd = _book(0.49, 0.50)
+        bu = _book(0.51, 0.52)
+        bd = _book(0.48, 0.49)
 
         # Early phase (first 60s, tau=260s > 240s): must NOT add to 10 shares
         d_early = plan_decision(
@@ -200,6 +200,7 @@ class TestV33PayoffWeightedEngine(unittest.TestCase):
         #    and PYRAMID_MAX_ABOVE_AVG, allows same-side trend add within caps; >$0.65 is blocked in v3.5
         p_after_v34 = dict(
             p, HAS_WORKING_ORDERS=False, FLIPS_USED=1, LAST_FLIP_SIDE="Down",
+            PYRAMID_ALLOW_AFTER_FLIP=True, PYRAMID_MAX_PRICE=0.65,
             COMMITTED_WINDOW_COST=6.5, SECONDS_SINCE_LAST_ENTRY=15.0, ENTRY_SIDE_PROB=0.80,
         )
         d_readd_hi = plan_decision(

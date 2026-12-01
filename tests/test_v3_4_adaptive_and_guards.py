@@ -565,6 +565,7 @@ class TestV34AdaptiveAndGuards(unittest.TestCase):
                 COMMITTED_WINDOW_COST=cost,
                 FLIPS_USED=1,
                 LAST_FLIP_SIDE="Down",
+                PYRAMID_ALLOW_AFTER_FLIP=True,
                 ENTRY_SIDE_PROB=0.65,
                 HAS_WORKING_ORDERS=False,
             )

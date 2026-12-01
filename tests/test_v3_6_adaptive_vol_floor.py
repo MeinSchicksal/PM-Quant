@@ -27,18 +27,20 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
         self.assertEqual(config.VERSION, "v3.6")
         self.assertTrue(config.PARAMS["ENABLE_ADAPTIVE_VOL_FLOOR"])
         self.assertAlmostEqual(config.PARAMS["MIN_MODEL_VOL_BPS"], 14.0, places=4)
-        self.assertAlmostEqual(config.PARAMS["ADAPTIVE_VOL_FLOOR_MIN_BPS"], 7.5, places=4)
+        self.assertAlmostEqual(config.PARAMS["ADAPTIVE_VOL_FLOOR_MIN_BPS"], 11.0, places=4)
         self.assertTrue(config.PARAMS["ENABLE_LIVE_CHOP_GUARD"])
         self.assertAlmostEqual(config.PARAMS["CHOP_DEADBAND_BPS"], 1.5, places=4)
         self.assertEqual(config.PARAMS["CHOP_BLOCK_PYRAMID_CROSSINGS"], 2)
         self.assertEqual(config.PARAMS["CHOP_ENTRY_EDGE_CROSSINGS"], 3)
         self.assertAlmostEqual(config.PARAMS["CHOP_ENTRY_EDGE_PREMIUM"], 0.025, places=4)
         self.assertAlmostEqual(config.PARAMS["ENTRY_MAX_PRICE"], 0.66, places=4)
-        self.assertAlmostEqual(config.PARAMS["PYRAMID_MAX_PRICE"], 0.66, places=4)
+        self.assertFalse(config.PARAMS["PYRAMID_ALLOW_AFTER_FLIP"])
+        self.assertTrue(config.PARAMS["PYRAMID_NO_AVERAGE_DOWN"])
+        self.assertAlmostEqual(config.PARAMS["PYRAMID_MAX_PRICE"], 0.60, places=4)
         self.assertAlmostEqual(config.PARAMS["PYRAMID_MIN_PROB_GAIN"], 0.02, places=4)
         self.assertAlmostEqual(config.PARAMS["PYRAMID_MAX_PROB_DROP"], 0.0, places=4)
         self.assertAlmostEqual(config.PARAMS["TAKER_IOC_SLIPPAGE_TICKS"], 0.04, places=4)
-        self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.15, places=4)
+        self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.30, places=4)
         self.assertTrue(config.validate_params())
 
         # Invalid min floor > base floor must fail validation
@@ -115,9 +117,9 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
                 })
             summary.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-            # Restart loads summary.jsonl and immediately warms adaptive floor to 8.0 * 1.15 = 9.20 bps
+            # Restart loads summary.jsonl: 8.0 * 1.15 = 9.20 bps -> safely clamped to s1.0 min floor 11.00 bps
             runner = PaperRunner(ledger_dir=tmp)
-            self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now), 9.20, places=2)
+            self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now), 11.00, places=2)
 
             # After an 8-hour outage, stale windows must expire and revert safely to 14.0 bps
             self.assertAlmostEqual(runner._compute_effective_vol_floor(t_now + 8 * 3600.0), 14.0, places=2)
@@ -137,10 +139,10 @@ class TestV36AdaptiveVolFloor(unittest.TestCase):
                 mock_pd.return_value = Decision(action="wait", reason="w")
                 runner.step(t_now + 50.0, spot_calm, _book(0.49, 0.51, t=t_now + 50.0), _book(0.49, 0.51, t=t_now + 50.0), replay_mode=False)
                 passed_params = mock_pd.call_args[0][6]
-                self.assertAlmostEqual(passed_params["EFFECTIVE_VOL_FLOOR_BPS"], 9.20, places=2)
+                self.assertAlmostEqual(passed_params["EFFECTIVE_VOL_FLOOR_BPS"], 11.00, places=2)
                 self.assertEqual(passed_params["REALIZED_CHOP_CROSSINGS"], 0)
             live = json.loads((tmp / "live.json").read_text(encoding="utf-8"))
-            self.assertAlmostEqual(live["effective_vol_floor_bps"], 9.20, places=2)
+            self.assertAlmostEqual(live["effective_vol_floor_bps"], 11.00, places=2)
             self.assertEqual(live["chop_crossings"], 0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

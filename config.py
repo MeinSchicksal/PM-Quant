@@ -47,7 +47,7 @@ PARAMS = {
     "LATENCY_JITTER_PCT": 0.15,
     "TAKER_FEE_RATE": 0.07,           # Conservative crypto taker fee coefficient: rate * p * (1-p); makers pay zero
     "TAKER_IOC_SLIPPAGE_TICKS": 0.04, # v3.6: 放宽至 +$0.04 滑点上限（仍由 _compute_ioc_buy_limit 逐 tick 硬锁正净边际与价格上限，抓回厚边际顺风飞单）
-    "TAKER_REJECT_COOLDOWN_S": 0.15,  # v3.6: Taker IOC 拒单重估冷却由 0.50s 缩短至 0.15s，防快行情干等半秒错失二次入场
+    "TAKER_REJECT_COOLDOWN_S": 0.30,  # s1.0: 回调至 0.30s 工程节流，避免高延迟节点 1 秒内连拒 5~7 次机枪空转
     "QUEUE_CANCEL_CONSERVATIVE_MULT": 1.03,  # Conservative 3% buffer on physical L2 depth cap (never looser than reality)
     "BOOK_CONSISTENCY_TOLERANCE": 0.015,     # Allow 1-tick async WS frame jitter across Up/Down streams (still blocks arb/cross)
 
@@ -101,7 +101,7 @@ PARAMS = {
     "ALLOW_REENTRY_AFTER_PAIR": True, # 4日512场L2实证(+$332.8->+$376.8, MaxDD -$38.1->-$30.9, 4/4日全胜): 保本反手后若新方向确认且过10s冷却，允许顺势加仓放大胜果（仍受单窗4笔/净敞口10股硬上限）
     "REENTRY_COOLDOWN_S": 10.0,
     "ENABLE_PYRAMID_ADD": True,       # 开启中盘顺势加仓（防下跌摊平 + 前 60s 禁加仓）
-    "PYRAMID_ALLOW_AFTER_FLIP": True, # 保本反手站稳后允许顺势加仓 1 笔将救命局转为反败为胜（仍锁死最多翻 1 次）
+    "PYRAMID_ALLOW_AFTER_FLIP": False,# s1.0: 关闭翻后加仓；Flip 本质为保本止损逃生，翻后再加仓易将保本局重新暴露为 V 型双杀
     "PYRAMID_ALLOW_MAKER": False,     # 加仓仅使用 Taker IOC
     "PYRAMID_USE_DYNAMIC_EDGE": True, # 与开仓使用统一动态净边际标准
     "SECONDARY_ENTRY_COOLDOWN_S": 6.0,# 加仓冷却 6s，避免同帧信号机械翻倍
@@ -110,8 +110,9 @@ PARAMS = {
     "PYRAMID_MIN_PROB": 0.54,         # 己侧概率保持健康（防反转低价送钱）
     "PYRAMID_MAX_PROB_DROP": 0.0,     # v3.6: 严禁下跌途中逆势摊平（旧 0.06 允许概率跌 6% 仍加仓）
     "PYRAMID_MIN_PROB_GAIN": 0.02,    # v3.6: 真·顺势加仓：要求当前 P* 至少比首仓开仓 P* 提升 +2%，确认走顺浮盈再加码
+    "PYRAMID_NO_AVERAGE_DOWN": True,  # s1.0: 顺势加仓铁律：加仓价不得低于首仓均价 (eff_ask >= held_basis)，杜绝浮亏逆势摊平
     "PYRAMID_MIN_PRICE": 0.20,
-    "PYRAMID_MAX_PRICE": 0.66,        # v3.6: 与 ENTRY_MAX_PRICE=$0.66 对齐，消除“能开首仓不能加仓”的规则割裂并守住赔率底线
+    "PYRAMID_MAX_PRICE": 0.60,        # s1.0: 审慎收紧加仓上限至 $0.60（赔率 >=0.67:1 清晰数学边界，不追高位低赔率二次敞口）
     "PYRAMID_MAX_ABOVE_AVG": 0.15,    # 允许合理顺势加仓（防极端追高但不误杀趋势确认加仓）
     "PYRAMID_MAX_SPREAD": 0.08,
     "PYRAMID_MIN_MAKER_EDGE": 0.06,
@@ -150,12 +151,12 @@ PARAMS = {
     # 现货 WebSocket 数据源: 固定默认 coinbase (BTC/USD，服务器延迟最低且权威)；支持 PM_SPOT_WS_PROVIDER 环境变量覆盖
     "SPOT_WS_PROVIDER": os.environ.get("PM_SPOT_WS_PROVIDER", "coinbase").strip().lower() or "coinbase",
     "MIN_MODEL_VOL_BPS": 14.0,        # 高波/冷启动默认 5 分钟 BTC 波动率下限 (~14 bps); prevents Phi(d) saturation
-    # v3.6 Slow Adaptive Volatility Floor (Fast-Attack, Slow-Decay Envelope):
+    # Slow Adaptive Volatility Floor (Fast-Attack, Slow-Decay Envelope):
     # - 向上零延迟：盘中实时波动飙升立刻走 realized_vol_bps (max(live_vol, eff_floor))
-    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 7.5 bps
-    #   贴合低波市真实物理波动率（11/29 12窗中位 RMS 仅 6.83 bps），释放被压扁的单边顺风局，高波时自动锁回 14.0 bps 防抢跑
+    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 11.0 bps
+    #   s1.0 从 7.5 bps 回调至 11.0 bps（避免过度压低地板导致低波市早盘 P* 虚高抢跑，且不增加分时段补丁）
     "ENABLE_ADAPTIVE_VOL_FLOOR": True,
-    "ADAPTIVE_VOL_FLOOR_MIN_BPS": 7.5,
+    "ADAPTIVE_VOL_FLOOR_MIN_BPS": 11.0,
     "ADAPTIVE_VOL_FLOOR_WINDOW": 12,
     "ADAPTIVE_VOL_FLOOR_MIN_WINDOWS": 6,
     "ADAPTIVE_VOL_FLOOR_MULT": 1.15,

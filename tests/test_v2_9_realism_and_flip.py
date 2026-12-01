@@ -28,7 +28,7 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
         self.assertAlmostEqual(config.PARAMS["LATENCY_MIN_S"], 0.15, places=4)
         self.assertAlmostEqual(config.PARAMS["LATENCY_JITTER_PCT"], 0.15, places=4)
         self.assertAlmostEqual(config.PARAMS["TAKER_IOC_SLIPPAGE_TICKS"], 0.04, places=4)
-        self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.15, places=4)
+        self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.30, places=4)
         self.assertAlmostEqual(config.PARAMS["QUEUE_CANCEL_CONSERVATIVE_MULT"], 1.03, places=4)
         self.assertTrue(config.validate_params(config.PARAMS))
 
