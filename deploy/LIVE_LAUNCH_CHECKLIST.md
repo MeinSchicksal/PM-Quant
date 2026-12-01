@@ -73,7 +73,7 @@
 - [x] **原生 `FAK`（Fill-And-Kill）限价买单**：复用 `_compute_ioc_buy_limit` 限价，通过 `OrderType.FAK` 发送
 - [x] **最底层硬编码资金护栏**：底层硬上限 `size * limit_price <= \$15.0`、单日总下单额硬上限 `\$250.0`（可由 `PM_LIVE_MAX_DAILY_NOTIONAL` 调低），且必须显式设 `PM_LIVE_TRADING=1` 才激活真钱（默认永远 Paper）
 - [x] **发单超时幂等锁停**：发单超时或 5xx 严禁盲重发，自动置 `uncertain_halt=True` 暂停开新仓并推最高级告警
-- [ ] **切窗前真实余额与持仓对账**：上线真钱前补充每轮开窗前查询钱包真实可用 `USDC.e` 与交易所持仓对账
+- [x] **切窗前真实余额对账**：每轮开窗前自动调用 `LiveExecutor.reconcile_balance()` 查询钱包真实可用 `USDC.e`；余额 `< \$10` 自动暂停开新仓并推手机告警，补充/Redeem 后自动恢复
 
 ### 第 3 步：接入 `runner.py` Taker 入口 + 影子对照日志 + 1 秒急停（已落地）
 - [x] 在 `runtime/runner.py` 的 `taker_buy` / `taker_hedge` 分支接入 `LiveExecutor`：Live 模式下跳过纸面 `QueueMatcher`，以交易所返回的真实成交股数、真实均价、真实手续费与发单耗时更新持仓与账本

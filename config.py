@@ -25,7 +25,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-# Core Physical & Economic Parameters (v3.3: Weighted Maker/Taker Routing + Paced Inventory + Payoff-Driven Flip)
+# ==============================================================================
+# s1.0 核心生效参数速览（真正主导实盘交易的 12 个核心键，其余多为历史保留开关或系统护栏）
+#   [定价与边际] MIN_MODEL_VOL_BPS=14.0 | MIN_TAKER_EDGE=0.035 | TAKER_FEE_RATE=0.07
+#   [入场与加仓] ENTRY_MAX_PRICE=0.74   | PYRAMID_MAX_PRICE=0.65 | PYRAMID_MAX_PROB_DROP=0.06
+#   [终局反手]   FLIP_MAX_PRICE=0.64    | FLIP_MAX_SHARES=12.0   | FLIP_MAX_TOTAL_WINDOW_COST=14.0
+#   [执行与风控] TAKER_IOC_SLIPPAGE_TICKS=0.02 | MAX_DAILY_DRAWDOWN_USD=50.0 | LOSS_STREAK_COOLING=3 (paper)
+#   [已关闭历史实验开关] ENABLE_MAKER_ENTRY / ENABLE_BOOK_DROP_GUARD / ENABLE_EXTREME_TAKE_PROFIT /
+#                        ENABLE_ADAPTIVE_VOL_FLOOR / ENABLE_LIVE_CHOP_GUARD / PYRAMID_NO_AVERAGE_DOWN
+# ==============================================================================
+# Core Physical & Economic Parameters (s1.0: v3.5 Robust Pure-Taker Core + Live Safety Guards)
 PARAMS = {
     # 1. Discrete Physical & Lot Constraints
     "LOT_SIZE": 5.0,                  # Base entry unit (5 shares); flips support exact integer shares >= 5

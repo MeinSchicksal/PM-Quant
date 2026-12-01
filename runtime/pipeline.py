@@ -574,10 +574,11 @@ class PipelineDriver:
                     tokens_label = f"UP={active_tokens.get('token_up', 'Pending')[:10]}..." if active_tokens.get('token_up') else "Pending"
                     print(f"[Pipeline] Tokens: {tokens_label} | Poly Strike S0: ${poly_open:,.2f} ({'official' if is_official_open else 'provisional'}) | Binance S0: ${binance_open:,.2f}")
 
-                    # Update WebSocket subscription targets & live executor token cache
+                    # Update WebSocket subscription targets & live executor token/balance check
                     token_list = [t for t in (active_tokens.get("token_up"), active_tokens.get("token_down")) if t]
                     self.runner.active_tokens = dict(active_tokens)
                     self.live_executor.prewarm_tokens(active_tokens.get("token_up"), active_tokens.get("token_down"))
+                    self.live_executor.reconcile_balance()
                     self.trade_stream.set_active_targets([slug], token_list)
                     self.book_ws.set_tokens(token_list)
 

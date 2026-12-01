@@ -99,10 +99,14 @@ class LiveExecutor:
         self._daily_date: str = ""
         self._daily_notional_usd: float = 0.0
         self._recent_outcomes: Deque[Tuple[bool, Optional[float]]] = deque(maxlen=EXEC_DEGRADE_WINDOW)
+        self._recent_latencies_ms: Deque[float] = deque(maxlen=EXEC_DEGRADE_WINDOW)
         self.uncertain_halt: bool = False
         self.uncertain_reason: str = ""
         self.degraded_halt: bool = False
         self.degraded_reason: str = ""
+        self.balance_halt: bool = False
+        self.balance_halt_reason: str = ""
+        self.last_usdc_balance: Optional[float] = None
 
         if self.enabled and self._client is None:
             self._client = self._init_clob_client_from_env()
@@ -148,14 +152,66 @@ class LiveExecutor:
             self._daily_notional_usd = 0.0
 
     def check_halt(self) -> Tuple[bool, str]:
-        """Return (is_halted, reason) across kill-switch, uncertain-order lock, and exec degradation."""
+        """Return (is_halted, reason) across kill-switch, uncertain-order lock, balance guard, and exec degradation."""
         if is_kill_switch_active(self.kill_switch_path):
             return True, f"KILL_SWITCH 已触发 ({self.kill_switch_path.name})"
         if self.uncertain_halt:
             return True, f"真钱发单状态未明已安全锁停: {self.uncertain_reason}"
+        if self.balance_halt:
+            return True, f"实盘 USDC.e 余额不足已暂停开仓: {self.balance_halt_reason}"
         if self.degraded_halt:
             return True, f"真钱执行质量恶化已自动暂停: {self.degraded_reason}"
         return False, ""
+
+    def reconcile_balance(self, min_usdc_usd: float = 10.0) -> Optional[float]:
+        """Query live exchange USDC.e collateral balance before each window; halt if < min_usdc_usd."""
+        if not self.enabled or self._client is None:
+            return None
+        bal_usd: Optional[float] = None
+        try:
+            if hasattr(self._client, "get_usdc_balance"):
+                bal_usd = float(self._client.get_usdc_balance())
+            elif hasattr(self._client, "get_balance_allowance"):
+                from py_clob_client.clob_types import AssetType, BalanceAllowanceParams
+                resp = self._client.get_balance_allowance(BalanceAllowanceParams(asset_type=AssetType.COLLATERAL))
+                if isinstance(resp, dict) and resp.get("balance") is not None:
+                    raw = float(resp["balance"])
+                    # Polygon USDC.e uses 6 decimals when returned as integer micro-units
+                    bal_usd = (raw / 1e6) if raw >= 10000.0 else raw
+        except Exception as exc:
+            send_alert(
+                "live_balance_check_err",
+                "实盘开窗余额查询失败",
+                f"无法核对钱包 USDC.e 余额，已保持安全态: {type(exc).__name__}: {str(exc)[:140]}",
+                level="warn",
+                cooldown_s=300.0,
+            )
+            return None
+
+        if bal_usd is None:
+            return None
+        self.last_usdc_balance = round(bal_usd, 4)
+        if bal_usd < float(min_usdc_usd) - 1e-6:
+            self.balance_halt = True
+            self.balance_halt_reason = f"可用余额 ${bal_usd:.2f} < 下限 ${float(min_usdc_usd):.2f}"
+            send_alert(
+                "live_low_balance",
+                "实盘钱包 USDC.e 余额不足已停开仓",
+                f"当前可用余额 ${bal_usd:.2f} 低于安全线 ${float(min_usdc_usd):.2f}，请先 Redeem 或补充资金。",
+                level="error",
+                cooldown_s=600.0,
+            )
+        elif self.balance_halt:
+            self.balance_halt = False
+            self.balance_halt_reason = ""
+            send_alert(
+                "live_balance_recovered",
+                "实盘钱包余额已恢复",
+                f"当前可用 USDC.e 余额 ${bal_usd:.2f}，已自动解除低余额暂停。",
+                level="info",
+                cooldown_s=60.0,
+            )
+        return self.last_usdc_balance
 
     def prewarm_tokens(self, token_up: Optional[str], token_down: Optional[str]):
         """Pre-cache tick_size and neg_risk on window rollover so submit path makes zero extra calls."""
@@ -399,12 +455,26 @@ class LiveExecutor:
             latency_ms=lat_ms,
             status=status,
         )
+        self._recent_latencies_ms.append(lat_ms)
         self._update_execution_health(filled, avg_px, signal_price)
         self._record_shadow_log(
             now=ts, slug=slug, side=side, intent=intent,
             signal_price=signal_price, limit_price=limit_price, want_shares=size, result=res,
         )
         return res
+
+    def get_shadow_summary(self) -> Dict[str, Any]:
+        """Rolling execution quality summary for live monitoring (fill rate, avg slippage, avg latency)."""
+        n = len(self._recent_outcomes)
+        filled_n = sum(1 for ok, _ in self._recent_outcomes if ok)
+        slips = [s for ok, s in self._recent_outcomes if ok and s is not None]
+        lats = list(self._recent_latencies_ms)
+        return {
+            "orders": n,
+            "fill_rate_pct": round(filled_n / n * 100.0, 1) if n else None,
+            "avg_slippage": round(sum(slips) / len(slips), 4) if slips else None,
+            "avg_latency_ms": round(sum(lats) / len(lats), 1) if lats else None,
+        }
 
     def get_status(self) -> Dict[str, Any]:
         halted, halt_reason = self.check_halt()
@@ -414,9 +484,12 @@ class LiveExecutor:
             "halt_reason": halt_reason,
             "kill_switch": is_kill_switch_active(self.kill_switch_path),
             "uncertain_halt": self.uncertain_halt,
+            "balance_halt": self.balance_halt,
+            "last_usdc_balance": self.last_usdc_balance,
             "degraded_halt": self.degraded_halt,
             "daily_notional_usd": round(self._daily_notional_usd, 2),
             "max_daily_notional_usd": self.max_daily_notional_usd,
             "max_order_notional_usd": self.max_order_notional_usd,
             "recent_live_orders": len(self._recent_outcomes),
+            "shadow_summary": self.get_shadow_summary(),
         }

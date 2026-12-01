@@ -333,6 +333,25 @@ def determine_objective_side(
     return None
 
 
+def _resolve_post_flip_side_lock(
+    params: Dict[str, float],
+    net_gap: float = 0.0,
+) -> Optional[Side]:
+    """Single source of truth for post-flip direction lock across both inventory & flat/paired paths.
+
+    Prevents any path from pyramiding or re-entering back into the side abandoned by a Flip
+    (including partial-fill Flips where net exposure still sits on the original side).
+    """
+    raw_last_flip = params.get("LAST_FLIP_SIDE")
+    if raw_last_flip in ("Up", "Down"):
+        return raw_last_flip
+    if net_gap > 1e-4:
+        return "Up"
+    if net_gap < -1e-4:
+        return "Down"
+    return None
+
+
 def _plan_inventory_management(
     held_side: Side,
     held_shares: float,
@@ -519,14 +538,10 @@ def _plan_inventory_management(
             bool(params.get("PYRAMID_ALLOW_AFTER_FLIP", False))
             and bool(params.get("ALLOW_REENTRY_AFTER_PAIR", True))
         )
-        raw_last_flip_inv = params.get("LAST_FLIP_SIDE")
+        locked_inv_side = _resolve_post_flip_side_lock(params, net_gap=0.0) if flips_used_inv > 0 else None
         # Direction-lock invariant: after a Flip (even a partial-fill Flip where net exposure
         # remains on the original side), NEVER pyramid back into the abandoned side.
-        flip_side_ok = (
-            flips_used_inv == 0
-            or raw_last_flip_inv not in ("Up", "Down")
-            or held_side == raw_last_flip_inv
-        )
+        flip_side_ok = (locked_inv_side is None) or (held_side == locked_inv_side)
         entry_side_prob = params.get("ENTRY_SIDE_PROB")
         max_prob_drop = float(params.get("PYRAMID_MAX_PROB_DROP", 0.0) or 0.0)
         min_prob_gain = float(params.get("PYRAMID_MIN_PROB_GAIN", 0.0) or 0.0)
@@ -910,13 +925,7 @@ def plan_decision(
     # MAX_FLIPS_PER_WINDOW=1 via |net_gap|<5 fallthrough) and full PYRAMID_* discipline.
     locked_post_flip_side: Optional[Side] = None
     if is_post_flip_pair_reentry:
-        raw_last_flip = params.get("LAST_FLIP_SIDE")
-        if raw_last_flip in ("Up", "Down"):
-            locked_post_flip_side = raw_last_flip
-        elif net_gap > 1e-4:
-            locked_post_flip_side = "Up"
-        elif net_gap < -1e-4:
-            locked_post_flip_side = "Down"
+        locked_post_flip_side = _resolve_post_flip_side_lock(params, net_gap=net_gap)
         if not bool(params.get("ENABLE_PYRAMID_ADD", True)):
             return _wait("v3.4: 已禁顺势加仓，配平/反手仓位持有至结算", urgent=True)
         pyr_min_tau_pf = float(params.get("PYRAMID_MIN_TAU_S", 30.0))

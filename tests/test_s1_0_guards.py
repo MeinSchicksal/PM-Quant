@@ -130,9 +130,10 @@ class TestS10StructuralGuards(unittest.TestCase):
 
 
 class _StubClobClient:
-    def __init__(self, response=None, exc=None):
+    def __init__(self, response=None, exc=None, balance=100.0):
         self.response = response or {"filled_shares": 5.0, "avg_price": 0.50, "fee_usd": 0.05, "order_id": "ord-1"}
         self.exc = exc
+        self.balance = balance
         self.calls = []
 
     def get_tick_size(self, tid):
@@ -140,6 +141,9 @@ class _StubClobClient:
 
     def get_neg_risk(self, tid):
         return False
+
+    def get_usdc_balance(self):
+        return self.balance
 
     def submit_fak_buy(self, token_id, size, limit_price, meta=None):
         self.calls.append((token_id, size, limit_price, meta))
@@ -291,6 +295,42 @@ class TestS10LiveExecutorAndInfra(unittest.TestCase):
             drv._check_book_ws_health(180.0, down_threshold_s=60.0)
             self.assertFalse(drv._book_ws_alerted)
             self.assertEqual(mock_alert.call_args[0][0], "book_ws_recovered")
+
+    def test_live_executor_balance_reconcile_and_shadow_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            client = _StubClobClient(balance=6.5)
+            ex = LiveExecutor(
+                enabled=True,
+                client=client,
+                kill_switch_path=tmp_p / "KS",
+                shadow_log_path=tmp_p / "sh.jsonl",
+            )
+            with patch("runtime.live_executor.send_alert") as mock_alert:
+                # Low balance (< $10) halts new live entries and alerts
+                bal = ex.reconcile_balance(min_usdc_usd=10.0)
+                self.assertAlmostEqual(bal, 6.5, places=2)
+                self.assertTrue(ex.balance_halt)
+                self.assertTrue(ex.check_halt()[0])
+                self.assertEqual(mock_alert.call_args[0][0], "live_low_balance")
+
+                # Replenished balance (>= $10) recovers automatically
+                client.balance = 52.0
+                bal2 = ex.reconcile_balance(min_usdc_usd=10.0)
+                self.assertAlmostEqual(bal2, 52.0, places=2)
+                self.assertFalse(ex.balance_halt)
+                self.assertFalse(ex.check_halt()[0])
+                self.assertEqual(mock_alert.call_args[0][0], "live_balance_recovered")
+
+            # Execute 1 live order and verify shadow summary
+            ex.execute_fak_buy(
+                token_id="tok_u", side="Up", size=5.0, limit_price=0.52,
+                signal_price=0.49, slug="btc-updown-5m-300", now=1800000300.0,
+            )
+            summary = ex.get_shadow_summary()
+            self.assertEqual(summary["orders"], 1)
+            self.assertAlmostEqual(summary["fill_rate_pct"], 100.0, places=1)
+            self.assertAlmostEqual(summary["avg_slippage"], 0.01, places=4)
 
 
 if __name__ == "__main__":
