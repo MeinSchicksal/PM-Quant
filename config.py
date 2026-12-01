@@ -46,8 +46,8 @@ PARAMS = {
     "LATENCY_MAX_S": 2.50,
     "LATENCY_JITTER_PCT": 0.15,
     "TAKER_FEE_RATE": 0.07,           # Conservative crypto taker fee coefficient: rate * p * (1-p); makers pay zero
-    "TAKER_IOC_SLIPPAGE_TICKS": 0.04, # v3.6: 放宽至 +$0.04 滑点上限（仍由 _compute_ioc_buy_limit 逐 tick 硬锁正净边际与价格上限，抓回厚边际顺风飞单）
-    "TAKER_REJECT_COOLDOWN_S": 0.30,  # s1.0: 回调至 0.30s 工程节流，避免高延迟节点 1 秒内连拒 5~7 次机枪空转
+    "TAKER_IOC_SLIPPAGE_TICKS": 0.02, # s1.0: 回归 v3.5 稳健 +$0.02 滑点上限（严控追高滑点，仍由 _compute_ioc_buy_limit 硬锁净边际）
+    "TAKER_REJECT_COOLDOWN_S": 0.30,  # s1.0: 0.30s 工程节流冷却，避免高延迟节点 1 秒内连拒机枪空转
     "QUEUE_CANCEL_CONSERVATIVE_MULT": 1.03,  # Conservative 3% buffer on physical L2 depth cap (never looser than reality)
     "BOOK_CONSISTENCY_TOLERANCE": 0.015,     # Allow 1-tick async WS frame jitter across Up/Down streams (still blocks arb/cross)
 
@@ -61,7 +61,7 @@ PARAMS = {
     "ENTRY_MAX_TAU_S": 280.0,         # Entry active window: start 20s after open (tau in [15s, 280s])
     "ENTRY_MIN_PROB": 0.53,           # Primary leading-side probability threshold
     "ENTRY_MIN_PRICE": 0.20,          # Avoid deep out-of-the-money lottery tickets
-    "ENTRY_MAX_PRICE": 0.66,          # v3.6: 与加仓上限统一收紧至 $0.66，剔除 >$0.66 低赔率高价陷阱（实盘 11/29 >$0.65 首仓胜率 33% 净亏）
+    "ENTRY_MAX_PRICE": 0.74,          # s1.0: 回归 v3.5 $0.74 基线（7日564场L2实证 $0.66-$0.74 被误杀 19 场净赚 +$26.29，拒绝单日小样本过拟合）
     "MIN_MAKER_EDGE": 0.055,          # Thick safety cushion for zero-fee Maker bids (strictly > MIN_TAKER_EDGE)
     "MIN_HOLD_MAKER_EDGE": 0.020,     # Pull resting Maker quote if live edge decays below 2.0%
     "MIN_TAKER_EDGE": 0.035,          # Post-fee Taker IOC net-edge threshold (v3.2 baseline)
@@ -100,19 +100,19 @@ PARAMS = {
     # 3. Position Management (v3.4: Trend-Confirming Add + Breakeven-Gated Dynamic Flip + Post-Flip Trend Add)
     "ALLOW_REENTRY_AFTER_PAIR": True, # 4日512场L2实证(+$332.8->+$376.8, MaxDD -$38.1->-$30.9, 4/4日全胜): 保本反手后若新方向确认且过10s冷却，允许顺势加仓放大胜果（仍受单窗4笔/净敞口10股硬上限）
     "REENTRY_COOLDOWN_S": 10.0,
-    "ENABLE_PYRAMID_ADD": True,       # 开启中盘顺势加仓（防下跌摊平 + 前 60s 禁加仓）
-    "PYRAMID_ALLOW_AFTER_FLIP": False,# s1.0: 关闭翻后加仓；Flip 本质为保本止损逃生，翻后再加仓易将保本局重新暴露为 V 型双杀
+    "ENABLE_PYRAMID_ADD": True,       # 开启中盘错价加仓（v3.5 核心优势：模型 P* 健康时吃盘口折价）
+    "PYRAMID_ALLOW_AFTER_FLIP": True, # s1.0: 回归 v3.5 基线（配合 policy.py 已修复的 LAST_FLIP_SIDE 方向锁 Bug，严禁买回已弃方向）
     "PYRAMID_ALLOW_MAKER": False,     # 加仓仅使用 Taker IOC
     "PYRAMID_USE_DYNAMIC_EDGE": True, # 与开仓使用统一动态净边际标准
     "SECONDARY_ENTRY_COOLDOWN_S": 6.0,# 加仓冷却 6s，避免同帧信号机械翻倍
-    "PYRAMID_MAX_TAU_S": 240.0,       # 早盘前 60s 严禁加仓到 10 股，释放 60s 后中盘趋势加仓窗口
-    "PYRAMID_MIN_TAU_S": 30.0,        # 尾盘最后 30s 禁止顺势加仓
+    "PYRAMID_MAX_TAU_S": 240.0,       # 早盘前 60s 严禁加仓到 10 股，释放 60s 后中盘窗口
+    "PYRAMID_MIN_TAU_S": 30.0,        # 尾盘最后 30s 禁止加仓
     "PYRAMID_MIN_PROB": 0.54,         # 己侧概率保持健康（防反转低价送钱）
-    "PYRAMID_MAX_PROB_DROP": 0.0,     # v3.6: 严禁下跌途中逆势摊平（旧 0.06 允许概率跌 6% 仍加仓）
-    "PYRAMID_MIN_PROB_GAIN": 0.02,    # v3.6: 真·顺势加仓：要求当前 P* 至少比首仓开仓 P* 提升 +2%，确认走顺浮盈再加码
-    "PYRAMID_NO_AVERAGE_DOWN": True,  # s1.0: 顺势加仓铁律：加仓价不得低于首仓均价 (eff_ask >= held_basis)，杜绝浮亏逆势摊平
+    "PYRAMID_MAX_PROB_DROP": 0.06,    # s1.0: 回归 v3.5 容差（P* 下跌 <=6% 仍允许吃盘口超厚折价捡漏，避免把二元期权折价误杀为股票摊平）
+    "PYRAMID_MIN_PROB_GAIN": 0.0,     # s1.0: 回归 v3.5（不强制要求 P* 必须上涨 +2%，保留中盘错价二次入场优势）
+    "PYRAMID_NO_AVERAGE_DOWN": False, # s1.0: 保留开关但默认关闭（7日564场实证该限制切掉了 v3.5 最肥的折价二次捡漏加仓）
     "PYRAMID_MIN_PRICE": 0.20,
-    "PYRAMID_MAX_PRICE": 0.60,        # s1.0: 审慎收紧加仓上限至 $0.60（赔率 >=0.67:1 清晰数学边界，不追高位低赔率二次敞口）
+    "PYRAMID_MAX_PRICE": 0.65,        # s1.0: 回归 v3.5 $0.65 加仓上限（3日伦敦+7日L2验证的清晰赔率边界）
     "PYRAMID_MAX_ABOVE_AVG": 0.15,    # 允许合理顺势加仓（防极端追高但不误杀趋势确认加仓）
     "PYRAMID_MAX_SPREAD": 0.08,
     "PYRAMID_MIN_MAKER_EDGE": 0.06,
@@ -151,20 +151,14 @@ PARAMS = {
     # 现货 WebSocket 数据源: 固定默认 coinbase (BTC/USD，服务器延迟最低且权威)；支持 PM_SPOT_WS_PROVIDER 环境变量覆盖
     "SPOT_WS_PROVIDER": os.environ.get("PM_SPOT_WS_PROVIDER", "coinbase").strip().lower() or "coinbase",
     "MIN_MODEL_VOL_BPS": 14.0,        # 高波/冷启动默认 5 分钟 BTC 波动率下限 (~14 bps); prevents Phi(d) saturation
-    # Slow Adaptive Volatility Floor (Fast-Attack, Slow-Decay Envelope):
-    # - 向上零延迟：盘中实时波动飙升立刻走 realized_vol_bps (max(live_vol, eff_floor))
-    # - 向下慢半拍：仅当过去 1 小时 (12 窗，至少 6 窗热身) 真实跨窗 RMS 持续低迷时，才平滑下探至 11.0 bps
-    #   s1.0 从 7.5 bps 回调至 11.0 bps（避免过度压低地板导致低波市早盘 P* 虚高抢跑，且不增加分时段补丁）
-    "ENABLE_ADAPTIVE_VOL_FLOOR": True,
+    # Slow Adaptive Volatility Floor (保留能力备研；s1.0 默认关闭，回归 v3.5 稳健固定 14.0 bps 地板):
+    "ENABLE_ADAPTIVE_VOL_FLOOR": False,
     "ADAPTIVE_VOL_FLOOR_MIN_BPS": 11.0,
     "ADAPTIVE_VOL_FLOOR_WINDOW": 12,
     "ADAPTIVE_VOL_FLOOR_MIN_WINDOWS": 6,
     "ADAPTIVE_VOL_FLOOR_MULT": 1.15,
-    # v3.6 Live Chop Guard (盘中实时穿线绞肉机探测，零未来函数):
-    # 实时统计本轮现货（基差校正后）带死区穿越开盘价次数：
-    # - >=2 次：确认进入拉锯战，直接禁止顺势加仓（精准砍掉极难局双倍人头，保留保本 Flip 逃生通道）
-    # - >=3 次：确认进入绞肉机模式，新开仓所需净边际额外抬高 +2.5%
-    "ENABLE_LIVE_CHOP_GUARD": True,
+    # Live Chop Guard (保留能力备研；s1.0 默认关闭，避免误杀 v3.5 中盘错价二次加仓):
+    "ENABLE_LIVE_CHOP_GUARD": False,
     "CHOP_DEADBAND_BPS": 1.5,
     "CHOP_BLOCK_PYRAMID_CROSSINGS": 2,
     "CHOP_ENTRY_EDGE_CROSSINGS": 3,

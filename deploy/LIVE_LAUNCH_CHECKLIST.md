@@ -1,6 +1,6 @@
 # PM-Quant 真钱实盘上线前准备清单 (Live Launch Checklist)
 
-> **当前版本基线**：`s1.0`（基于 `v3.6` 实盘稳健收敛：纯 Taker IOC + 慢降自适应波动地板 `11.0~14.0bps` + Live Chop 实时穿线防绞肉 + 真顺势不摊平加仓 `<= $0.60` + 关闭翻后加仓 + 终局保本反转调仓 `<= $0.64`；双进程隔离：`pm-quant-engine` + `pm-quant-web`）  
+> **当前版本基线**：`s1.0`（**v3.5 强壮策略核 + s1.0 实盘安全外壳**：纯 Taker IOC `+2¢` 滑点 + 稳健 `14.0 bps` 波动地板 + 首仓 `<= $0.74` + 错价加仓 `<= $0.65` + 终局保本反转调仓 `<= $0.64`；叠加部分成交 Flip 方向锁修复、`\$50` 日亏熔断、连亏 3 次转模拟、盘口 WS 持续断连告警、`LiveExecutor` 与 `KILL_SWITCH`；双进程隔离：`pm-quant-engine` + `pm-quant-web`）  
 > **文档状态**：作战手册持续维护中（按步骤逐项核验勾选，底部预留「后续补充与验证记录区」）  
 > **最后更新**：2026-11-30
 
@@ -50,7 +50,7 @@
 
 - [x] **真 Maker 留存评审**：连续 3 日实测真 Maker 全亏（合计 `-$7.80`，`+10s Markout = -5.56¢`），已在 `v3.5` 正式设 `ENABLE_MAKER_ENTRY = False`；终局反转调仓上限设 `FLIP_MAX_PRICE = 0.64`
 - [x] **打开账户级硬熔断 + 连亏转模拟（已落地）**：`config.py` 已设 `ENABLE_CIRCUIT_BREAKER = True`、`MAX_DAILY_DRAWDOWN_USD = 50.0`、`MAX_WINDOW_LOSS_USD = 50.0`（与日亏持平，单窗投入实际由仓位上限/`FLIP_MAX_TOTAL_WINDOW_COST($14)` 物理约束，不独立截断）。连亏风控改为 **paper 冷却模式**：`LOSS_STREAK_COOLING = 3`、`COOLING_MODE = "paper"`、`COOLING_RELEASE_PROFITS = 1` —— **连亏 3 次后自动把实盘切为模拟（信号照常、成交走模拟，不停交易），模拟盈利 1 次后自动恢复实盘**；日亏硬熔断仍优先（达 `$50` 直接 reduce-only 停开仓，次日恢复）。状态机已在 `core/circuit_breaker.py` 实现并经测试，`get_status()` 暴露 `trading_mode`（`live`/`paper`/`halted`）供 `live_executor` 消费；**真钱↔模拟的实际下单路由切换需待 `runtime/live_executor.py` 建成后接入**（当前系统仍为纯纸面）。
-- [x] **保留顺势加仓与终局反手（已做防过拟合稳健收口）**：`ENABLE_PYRAMID_ADD = True`、`ENABLE_REVERSAL_FLIP = True` 维持开启；`s1.0` 仅落 4 项硬风控与 Bug 修复——修复部分成交 Flip 后漏检 `LAST_FLIP_SIDE` 反向买回被弃方向的 Bug、关闭翻后加仓（`PYRAMID_ALLOW_AFTER_FLIP = False`）、顺势加仓严禁低于首仓均价摊平（`PYRAMID_NO_AVERAGE_DOWN = True`）且上限收至 `PYRAMID_MAX_PRICE = 0.60`、低波地板由 `7.5` 回调至 `11.0 bps`、拒单冷却回调至 `0.30s`（`FLIP_MAX_PRICE = 0.64` 与 `ENTRY_MAX_PRICE = 0.66` 保持不变）。
+- [x] **回归 v3.5 强壮策略核（经 7 日 564 场真实 L2 回放验证）**：7 日同数据回放证明 `v3.5`（`+$342.68`、MaxDD `-$33.06`、BetROI `+23.17%`）显著优于 `v3.6` 过度收紧补丁（`+$266.24`、MaxDD `-$45.76`）。`s1.0` 正式采用 **`v3.5` 策略核**（`ENTRY_MAX_PRICE = 0.74`、`PYRAMID_MAX_PRICE = 0.65`、`FLIP_MAX_PRICE = 0.64`、`TAKER_IOC_SLIPPAGE_TICKS = 0.02`、`TAKER_REJECT_COOLDOWN_S = 0.30`、固定 `14.0 bps` 地板、保留中盘错价加仓）+ **完整 `s1.0` 实盘安全外壳**（部分成交 Flip 方向锁 Bug 修复、`\$50` 日亏熔断、连亏 3 次转模拟、WS 60s 断连告警、`LiveExecutor` 与 `KILL_SWITCH`）。
 - [ ] **费率暂留 `0.07` 当安全垫**：`TAKER_FEE_RATE = 0.07` 首日先不调低，待打出前 5 笔真钱单核对交易所实际扣费后再对准官方真实费率
 - [x] **清理仓库明文凭据防护**：已将 `data/remote_*/` 加入 `.gitignore`，防止本地远程抓取脚本与凭据被误提交（建议同步清理本地临时目录中的明文密码）
 

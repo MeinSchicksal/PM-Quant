@@ -27,7 +27,7 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
         self.assertTrue(config.PARAMS["LATENCY_DYNAMIC_FROM_RTT"])
         self.assertAlmostEqual(config.PARAMS["LATENCY_MIN_S"], 0.15, places=4)
         self.assertAlmostEqual(config.PARAMS["LATENCY_JITTER_PCT"], 0.15, places=4)
-        self.assertAlmostEqual(config.PARAMS["TAKER_IOC_SLIPPAGE_TICKS"], 0.04, places=4)
+        self.assertAlmostEqual(config.PARAMS["TAKER_IOC_SLIPPAGE_TICKS"], 0.02, places=4)
         self.assertAlmostEqual(config.PARAMS["TAKER_REJECT_COOLDOWN_S"], 0.30, places=4)
         self.assertAlmostEqual(config.PARAMS["QUEUE_CANCEL_CONSERVATIVE_MULT"], 1.03, places=4)
         self.assertTrue(config.validate_params(config.PARAMS))
@@ -167,7 +167,7 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
             self.assertAlmostEqual(runner.pos_up.shares, 0.0, places=4)
             self.assertTrue(any("IOC 错失防滑点" in str(a.get("reason", "")) for a in runner.actions))
 
-        # Case C: +3c upward move with thick edge (0.14) fits v3.6 +4c IOC cap -> fills honestly at 0.48
+        # Case C: +3c upward move with thick edge (0.14) fits +4c IOC cap when configured -> fills honestly at 0.48
         with tempfile.TemporaryDirectory() as tmp:
             runner = PaperRunner(ledger_dir=tmp)
             runner.start_window("btc-updown-5m-1000", 1000.0, 1300.0, 75000.0, binance_open_px=75000.0)
@@ -177,7 +177,8 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
             dec = Decision(action="taker_buy", side="Up", price=0.45, size=5.0, utility=0.14, reason="v3.6 净边际吃单 IOC")
             delayed_up = _book(0.46, 20.0, 0.48, 20.0, t=1200.12)
             delayed_dn = _book(0.51, 20.0, 0.53, 20.0, t=1200.12)
-            with patch("runtime.runner.plan_decision", return_value=dec), patch("runtime.runner.time.sleep"):
+            with patch.dict(config.PARAMS, {"TAKER_IOC_SLIPPAGE_TICKS": 0.04}), \
+                 patch("runtime.runner.plan_decision", return_value=dec), patch("runtime.runner.time.sleep"):
                 runner.step(1200.0, sp, b_up, b_dn, delayed_book_fetcher=lambda _: (delayed_up, delayed_dn))
             self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
             self.assertAlmostEqual(runner.fills[-1]["price"], 0.48, places=4)

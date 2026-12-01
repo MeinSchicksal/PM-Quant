@@ -66,13 +66,14 @@ class TestS10StructuralGuards(unittest.TestCase):
             f"Must never pyramid back into abandoned side Down after Flip->Up, got: {dec}",
         )
 
-    def test_pyramid_disabled_after_flip_by_default(self):
-        """s1.0 disables PYRAMID_ALLOW_AFTER_FLIP to prevent turning breakeven Flip rescues into whipsaw losses."""
+    def test_pyramid_after_flip_toggle_works_when_disabled(self):
+        """Explicitly disabling PYRAMID_ALLOW_AFTER_FLIP blocks post-flip pyramiding cleanly."""
         # Held Up 5 -> Flipped to Down 10 (net Down 5, LAST_FLIP_SIDE="Down")
         pos_up = Position(5.0, 2.50)
         pos_dn = Position(10.0, 5.00)
         p = dict(
             config.PARAMS,
+            PYRAMID_ALLOW_AFTER_FLIP=False,
             AVAILABLE_CAPITAL=80.0,
             FLIPS_USED=1,
             LAST_FLIP_SIDE="Down",
@@ -88,9 +89,9 @@ class TestS10StructuralGuards(unittest.TestCase):
         )
         self.assertEqual(dec.action, "wait")
 
-    def test_pyramid_blocks_averaging_down_and_respects_060_cap(self):
-        """s1.0 PYRAMID_NO_AVERAGE_DOWN blocks adding below entry basis, allows trend-confirming adds <= $0.60,
-        and blocks overpriced adds > $0.60."""
+    def test_pyramid_no_average_down_toggle_and_v35_discount_add(self):
+        """Default s1.0 (v3.5 core) allows discount pyramid adds <= $0.65 when P* stays healthy;
+        explicitly enabling PYRAMID_NO_AVERAGE_DOWN blocks adds below entry basis."""
         pos_up = Position(5.0, 2.60)  # Entry basis = $0.52
         pos_dn = Position()
         base_p = dict(
@@ -105,26 +106,25 @@ class TestS10StructuralGuards(unittest.TestCase):
         )
         spot = _spot(price=100090.0, vel=0.2)
 
-        # Case 1: Ask $0.48 < basis $0.52 -> MUST be blocked (no averaging down)
-        dec_down = plan_decision(
+        # Case 1: Default s1.0 (v3.5 core) ALLOWS discount add at $0.48 when P* is strong (0.72)
+        dec_disc = plan_decision(
             pos_up, pos_dn, _book(0.46, 0.48), _book(0.51, 0.53),
             spot, tau_s=150.0, params=base_p, p_fair=0.72, entries_count=1,
         )
+        self.assertEqual(dec_disc.action, "taker_buy")
+        self.assertEqual(dec_disc.intent, "pyramid_add")
+
+        # Case 2: Explicitly enabling PYRAMID_NO_AVERAGE_DOWN blocks $0.48 < basis $0.52
+        dec_down = plan_decision(
+            pos_up, pos_dn, _book(0.46, 0.48), _book(0.51, 0.53),
+            spot, tau_s=150.0, params=dict(base_p, PYRAMID_NO_AVERAGE_DOWN=True), p_fair=0.72, entries_count=1,
+        )
         self.assertEqual(dec_down.action, "wait")
 
-        # Case 2: Ask $0.55 >= basis $0.52 and <= $0.60 -> MUST allow pyramid_add
-        dec_ok = plan_decision(
-            pos_up, pos_dn, _book(0.53, 0.55), _book(0.44, 0.46),
-            spot, tau_s=150.0, params=base_p, p_fair=0.72, entries_count=1,
-        )
-        self.assertEqual(dec_ok.action, "taker_buy")
-        self.assertEqual(dec_ok.side, "Up")
-        self.assertEqual(dec_ok.intent, "pyramid_add")
-
-        # Case 3: Ask $0.62 > PYRAMID_MAX_PRICE ($0.60) -> MUST be blocked
+        # Case 3: Ask $0.67 > PYRAMID_MAX_PRICE ($0.65) -> MUST be blocked
         dec_high = plan_decision(
-            pos_up, pos_dn, _book(0.60, 0.62), _book(0.37, 0.39),
-            spot, tau_s=150.0, params=base_p, p_fair=0.75, entries_count=1,
+            pos_up, pos_dn, _book(0.65, 0.67), _book(0.32, 0.34),
+            spot, tau_s=150.0, params=base_p, p_fair=0.80, entries_count=1,
         )
         self.assertEqual(dec_high.action, "wait")
 
