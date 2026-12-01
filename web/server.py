@@ -2359,13 +2359,21 @@ class QuantHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        super().end_headers()
+
     def _client_ip(self) -> str:
         peer_ip = (self.client_address[0] if self.client_address else "") or "unknown"
         # Trust forwarding headers ONLY when connection originates from local reverse proxy (Caddy/Nginx)
         if peer_ip in ("127.0.0.1", "::1"):
-            real_ip = (self.headers.get("X-Real-IP") or "").strip()
-            if real_ip:
-                return real_ip
+            # Only trust X-Real-IP when explicitly enabled (e.g. Caddy forced overwrite) to prevent header spoofing
+            if os.environ.get("PM_TRUST_X_REAL_IP", "").strip() in ("1", "true", "yes"):
+                real_ip = (self.headers.get("X-Real-IP") or "").strip()
+                if real_ip:
+                    return real_ip
             xff = (self.headers.get("X-Forwarded-For") or "").strip()
             if xff:
                 # 取最右侧由本地反代追加的真实来源 IP，防止客户端伪造左侧 XFF 绕过防爆破
@@ -2432,16 +2440,28 @@ class QuantHandler(BaseHTTPRequestHandler):
         self._send_json_bytes(body, status=status)
 
     def _check_same_origin(self) -> bool:
-        """Basic CSRF check for mutating POST endpoints when browser sends Origin header."""
-        origin = (self.headers.get("Origin") or "").strip()
+        """CSRF protection for mutating POST endpoints across Origin, Referer, and Sec-Fetch-Site."""
         host = (self.headers.get("Host") or "").strip().lower()
-        if not origin or not host:
-            return True
-        try:
-            o_host = (urlparse(origin).netloc or "").lower()
-            return o_host == host
-        except Exception:
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in ("same-origin", "same-site", "none"):
             return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            if not host:
+                return False
+            try:
+                return (urlparse(origin).netloc or "").lower() == host
+            except Exception:
+                return False
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer:
+            if not host:
+                return False
+            try:
+                return (urlparse(referer).netloc or "").lower() == host
+            except Exception:
+                return False
+        return True
 
     def do_POST(self):
         global _LAST_MANUAL_CLEANUP_MONO
@@ -2497,6 +2517,14 @@ class QuantHandler(BaseHTTPRequestHandler):
         if path == "/api/fx":
             qs = parse_qs(parsed.query)
             force_fx = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            if force_fx:
+                now_fx_m = time.monotonic()
+                with _FX_CACHE_LOCK:
+                    last_f = float(_FX_CACHE.get("last_http_force_mono", 0.0) or 0.0)
+                    if last_f > 0.0 and (now_fx_m - last_f) < 15.0:
+                        force_fx = False
+                    else:
+                        _FX_CACHE["last_http_force_mono"] = now_fx_m
             self.send_json(_get_usd_cny_fx(force_refresh=force_fx))
             return
 
@@ -2603,7 +2631,7 @@ class QuantHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Invalid batch"}, status=400)
                 return
             try:
-                offset = max(0, int(qs.get("offset", ["0"])[0]))
+                offset = max(0, min(50000, int(qs.get("offset", ["0"])[0])))
             except ValueError:
                 offset = 0
             try:
@@ -2643,14 +2671,15 @@ class QuantHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Invalid batch"}, status=400)
                 return
             include_details = qs.get("include_details", ["0"])[0] in ("1", "true", "yes")
+            max_hist_lim = 500 if include_details else 5000
             raw_limit = qs.get("limit", ["300"])[0].strip().lower()
             if raw_limit in ("0", "all"):
-                record_limit = 5000
+                record_limit = max_hist_lim
             else:
                 try:
-                    record_limit = max(20, min(5000, int(raw_limit)))
+                    record_limit = max(20, min(max_hist_lim, int(raw_limit)))
                 except ValueError:
-                    record_limit = 300
+                    record_limit = min(300, max_hist_lim)
             curve_range = str(qs.get("curve_range", ["all"])[0] or "all").strip().lower()
             if curve_range not in ("all", "24h", "7d", "30d"):
                 curve_range = "all"

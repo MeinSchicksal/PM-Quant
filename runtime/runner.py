@@ -227,7 +227,8 @@ class PaperRunner:
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
             enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
             cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
-            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1)),
+            state_path=(self.ledger_dir / "cb_cooling_state.json"),
         )
         self.current_slug = ""
         self.window_start = 0.0
@@ -327,7 +328,8 @@ class PaperRunner:
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
             enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
             cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
-            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1)),
+            state_path=(self.ledger_dir / "cb_cooling_state.json"),
         )
         self.circuit_breaker.load_from_summary(list(self._recent_records))
 
@@ -340,7 +342,8 @@ class PaperRunner:
             cooling_rounds=int(config.PARAMS.get("COOLING_ROUNDS", 3)),
             enabled=bool(config.PARAMS.get("ENABLE_CIRCUIT_BREAKER", True)),
             cooling_mode=str(config.PARAMS.get("COOLING_MODE", "reduce_only")),
-            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1))
+            cooling_release_profits=int(config.PARAMS.get("COOLING_RELEASE_PROFITS", 1)),
+            state_path=(self.ledger_dir / "cb_cooling_state.json"),
         )
         self._load_ledger_history()
 
@@ -1695,6 +1698,11 @@ class PaperRunner:
                     cb_active = True
                     hard_halt_active = True
                     cb_reason = exec_reason
+            clk_off_chk = float((getattr(self, "net_stats", None) or {}).get("clock_offset_s") or 0.0)
+            if math.isfinite(clk_off_chk) and abs(clk_off_chk) > 1.5:
+                cb_active = True
+                hard_halt_active = True
+                cb_reason = f"宿主机与 CLOB 时钟偏差过大 ({clk_off_chk:+.2f}s > 1.5s)，已暂停开新仓"
         # No artificial $10 floor: once the bankroll is exhausted the policy
         # must see the real (possibly negative) free balance after subtracting
         # capital already committed in this window (including in-flight pending

@@ -6,11 +6,13 @@ Guards the account against catastrophic regime failure:
 3. "Reduce-only / Hedge-only" mode when active: strictly disables new Leg-1 entries,
    while permitting inventory-reducing hedges or unwinds.
 """
+import json
 import math
 import os
+from pathlib import Path
 import time
 import datetime
-from typing import Tuple, Dict, Any, List
+from typing import Tuple, Dict, Any, List, Optional
 
 
 def _cb_tz() -> datetime.timezone:
@@ -31,7 +33,8 @@ class CircuitBreaker:
         cooling_rounds: int = 3,
         enabled: bool = True,
         cooling_mode: str = "reduce_only",
-        cooling_release_profits: int = 1
+        cooling_release_profits: int = 1,
+        state_path: Optional[Path] = None,
     ):
         self.enabled = enabled
         self.max_daily_drawdown_usd = max_daily_drawdown_usd
@@ -41,6 +44,7 @@ class CircuitBreaker:
         # "paper"：连亏 loss_streak_cooling 次后切实盘为模拟，模拟盈利 cooling_release_profits 次后恢复实盘。
         self.cooling_mode = cooling_mode if cooling_mode in ("reduce_only", "paper") else "reduce_only"
         self.cooling_release_profits = max(1, int(cooling_release_profits))
+        self.state_path: Optional[Path] = Path(state_path) if state_path is not None else None
 
         self.daily_pnl = 0.0
         self.daily_peak = 0.0
@@ -51,6 +55,28 @@ class CircuitBreaker:
         self.is_tripped = False
         self.trip_reason = ""
         self.current_day = ""
+
+    def _save_cooling_release(self, released_at: Optional[float]):
+        """Persist paper_cooling release timestamp so restarts / reconcile rebuilds keep unlocked state."""
+        if self.state_path is None:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"released_at": released_at}), encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
+
+    def _load_cooling_release(self) -> Optional[float]:
+        if self.state_path is None or not self.state_path.exists():
+            return None
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            val = raw.get("released_at") if isinstance(raw, dict) else None
+            return float(val) if val is not None and math.isfinite(float(val)) else None
+        except Exception:
+            return None
 
     @staticmethod
     def _get_day_str(ts: float = None) -> str:
@@ -100,6 +126,7 @@ class CircuitBreaker:
                     self.cooling_profits_left = 0
                     self.consecutive_losses = 0
                     self.trip_reason = ""
+                    self._save_cooling_release(float(ts if ts is not None else time.time()))
             return
 
         self.daily_pnl += net_pnl
@@ -230,8 +257,22 @@ class CircuitBreaker:
 
         # Sort chronologically
         sorted_recs = sorted(summary_records, key=lambda r: float(r.get("end") or r.get("start") or 0.0))
+        last_ts = 0.0
         for rec in sorted_recs:
             t = float(rec.get("end") or rec.get("start") or time.time())
+            if t > last_ts:
+                last_ts = t
             pnl = float(rec.get("net_pnl", 0.0))
             traded = bool(rec.get("traded"))
             self.record_round_result(pnl, traded=traded, ts=t)
+        rel_ts = self._load_cooling_release()
+        if (
+            self.cooling_mode == "paper"
+            and self.paper_cooling
+            and rel_ts is not None
+            and rel_ts >= last_ts - 1e-6
+        ):
+            self.paper_cooling = False
+            self.cooling_profits_left = 0
+            self.consecutive_losses = 0
+            self.trip_reason = ""

@@ -165,6 +165,41 @@ class TestS10SecurityRedteamFixes(unittest.TestCase):
         self.assertNotIn("ABCDEF_xyz", redacted)
         self.assertNotIn("tok999", redacted)
 
+    def test_stage2_paper_cooling_release_persists_across_restart_and_clock_offset_halts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st_path = Path(tmp) / "cb_cooling_state.json"
+            t0 = 1800000000.0
+            summary_rows = [
+                {"start": t0, "end": t0 + 300, "net_pnl": -2.0, "traded": True},
+                {"start": t0 + 300, "end": t0 + 600, "net_pnl": -2.0, "traded": True},
+                {"start": t0 + 600, "end": t0 + 900, "net_pnl": -2.0, "traded": True},
+            ]
+            cb1 = CircuitBreaker(
+                max_daily_drawdown_usd=50.0, loss_streak_cooling=3,
+                cooling_mode="paper", cooling_release_profits=1, state_path=st_path,
+            )
+            cb1.load_from_summary(summary_rows)
+            self.assertEqual(cb1.trading_mode(t0 + 950), "paper")
+            # Simulated win releases cooling and persists release timestamp
+            cb1.record_round_result(+2.5, traded=True, ts=t0 + 1200)
+            self.assertEqual(cb1.trading_mode(t0 + 1250), "live")
+
+            # Restarting / rebuilding from summary.jsonl (which does NOT contain simulated rounds) MUST stay unlocked!
+            cb2 = CircuitBreaker(
+                max_daily_drawdown_usd=50.0, loss_streak_cooling=3,
+                cooling_mode="paper", cooling_release_profits=1, state_path=st_path,
+            )
+            cb2.load_from_summary(summary_rows)
+            self.assertEqual(cb2.trading_mode(t0 + 1300), "live")
+
+            # Clock offset > 1.5s must hard-halt new entries in runner.step()
+            runner = PaperRunner(ledger_dir=Path(tmp) / "ledger")
+            runner.start_window("btc-updown-5m-1800002000", t0 + 2000, t0 + 2300, 100000.0)
+            sp = SpotState(timestamp=t0 + 2100, price=100120.0, open_price=100000.0, realized_vol_bps=14.0, velocity_bps=0.5)
+            bk = OrderBook(bids=[(0.49, 50.0)], asks=[(0.50, 50.0)], source_t=t0 + 2100, received_at=t0 + 2100)
+            runner.step(t0 + 2100, sp, bk, bk, net_stats={"clock_offset_s": 2.4}, replay_mode=False)
+            self.assertAlmostEqual(runner.pos_up.shares, 0.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()
