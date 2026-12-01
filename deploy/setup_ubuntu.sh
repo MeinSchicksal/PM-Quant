@@ -93,9 +93,10 @@ if [ -f /etc/pm-quant.env ]; then
     # shellcheck disable=SC1091
     set -a; source /etc/pm-quant.env; set +a
 fi
-for f in "\${APP_DIR}"/data/2_ledgers/v*/summary.jsonl; do
+for f in "\${APP_DIR}"/data/2_ledgers/*/summary.jsonl; do
     [ -f "\$f" ] || continue
     ver="\$(basename "\$(dirname "\$f")")"
+    case "\$ver" in *_archive_*) continue ;; esac
     cp -f "\$f" "\${BACKUP_DIR}/summary_\${ver}_\${DAY}.jsonl"
 done
 find "\$BACKUP_DIR" -name 'summary_*.jsonl' -mtime +30 -delete

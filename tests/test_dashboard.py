@@ -259,7 +259,7 @@ class TestInvestorDashboard(unittest.TestCase):
                     self.assertIn("exec-legend-maker", html)
                     self.assertIn("filter-btn-maker", html)
                     self.assertIn("af-btn-key", html)
-                    self.assertIn("v3.6", html)
+                    self.assertIn("s1.0", html)
                 # /m seamlessly redirects to the single unified responsive dashboard /
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/m", timeout=3) as resp:
                     html = resp.read().decode("utf-8")

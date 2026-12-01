@@ -1248,7 +1248,7 @@ function translateDecisionReason(rawReason) {
 
   // 7. 兜底清洗：彻底去掉版本号、嵌套英文参数括号，绝不泄露半截公式乱码
   s = s
-    .replace(/^v\d+\.\d+:?\s*/i, "")
+    .replace(/^[vs]\d+\.\d+:?\s*/i, "")
     .replace(/\((?:[^()]|\([^()]*\))*\)/g, "")
     .replace(/\b(IOC|Maker|Taker|FIFO|MWDE|LWAA)\b/gi, "")
     .replace(/\bUp\b/g, "看涨")

@@ -1,9 +1,16 @@
-"""Regression tests for s1.0 anti-overfit structural fixes & bug guards."""
+"""Regression tests for s1.0 anti-overfit structural fixes, bug guards & live execution safety."""
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 import config
 from core.policy import plan_decision
 from core.types import OrderBook, Position, SpotState
+from runtime.live_executor import LiveExecutor
+from runtime.pipeline import PipelineDriver
+from runtime.runner import PaperRunner
 
 
 def _book(bid: float, ask: float, sz: float = 50.0, t: float = 1800000150.0) -> OrderBook:
@@ -120,6 +127,170 @@ class TestS10StructuralGuards(unittest.TestCase):
             spot, tau_s=150.0, params=base_p, p_fair=0.75, entries_count=1,
         )
         self.assertEqual(dec_high.action, "wait")
+
+
+class _StubClobClient:
+    def __init__(self, response=None, exc=None):
+        self.response = response or {"filled_shares": 5.0, "avg_price": 0.50, "fee_usd": 0.05, "order_id": "ord-1"}
+        self.exc = exc
+        self.calls = []
+
+    def get_tick_size(self, tid):
+        return "0.01"
+
+    def get_neg_risk(self, tid):
+        return False
+
+    def submit_fak_buy(self, token_id, size, limit_price, meta=None):
+        self.calls.append((token_id, size, limit_price, meta))
+        if self.exc is not None:
+            raise self.exc
+        return self.response
+
+
+class TestS10LiveExecutorAndInfra(unittest.TestCase):
+    def test_live_executor_guardrails_kill_switch_and_shadow_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            ks = tmp_p / "KILL_SWITCH"
+            sh = tmp_p / "shadow_live.jsonl"
+            client = _StubClobClient()
+            ex = LiveExecutor(
+                enabled=True,
+                client=client,
+                kill_switch_path=ks,
+                shadow_log_path=sh,
+                max_order_notional_usd=15.0,
+                max_daily_notional_usd=20.0,
+            )
+            ex.prewarm_tokens("tok_u", "tok_d")
+
+            # 1. Single-order notional > $15 hard cap must be blocked before calling exchange
+            r_big = ex.execute_fak_buy(
+                token_id="tok_u", side="Up", size=30.0, limit_price=0.60,
+                signal_price=0.58, slug="btc-updown-5m-100", now=1800000100.0,
+            )
+            self.assertEqual(r_big.status, "blocked")
+            self.assertEqual(len(client.calls), 0)
+
+            # 2. Normal 5-share order fills and writes shadow comparison log
+            r_ok = ex.execute_fak_buy(
+                token_id="tok_u", side="Up", size=5.0, limit_price=0.52,
+                signal_price=0.50, slug="btc-updown-5m-100", now=1800000105.0,
+            )
+            self.assertEqual(r_ok.status, "filled")
+            self.assertAlmostEqual(r_ok.filled_shares, 5.0, places=4)
+            self.assertAlmostEqual(r_ok.fee_usd, 0.05, places=4)
+            self.assertEqual(len(client.calls), 1)
+            lines = [json.loads(x) for x in sh.read_text(encoding="utf-8").splitlines() if x.strip()]
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[-1]["status"], "filled")
+            self.assertEqual(lines[-1]["order_id"], "ord-1")
+
+            # 3. KILL_SWITCH file blocks immediately
+            ks.write_text("stop\n", encoding="utf-8")
+            r_ks = ex.execute_fak_buy(
+                token_id="tok_u", side="Up", size=5.0, limit_price=0.52,
+                signal_price=0.50, slug="btc-updown-5m-100", now=1800000110.0,
+            )
+            self.assertEqual(r_ks.status, "blocked")
+            self.assertEqual(len(client.calls), 1)
+
+    def test_live_executor_timeout_halts_and_reject_rate_degradation_halts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            # 1. Timeout exception locks uncertain_halt without retrying
+            with patch("runtime.live_executor.send_alert") as mock_alert:
+                ex_to = LiveExecutor(
+                    enabled=True,
+                    client=_StubClobClient(exc=TimeoutError("CLOB HTTP timeout")),
+                    kill_switch_path=tmp_p / "KS1",
+                    shadow_log_path=tmp_p / "sh1.jsonl",
+                )
+                r = ex_to.execute_fak_buy(
+                    token_id="tok_u", side="Up", size=5.0, limit_price=0.50,
+                    signal_price=0.49, slug="btc-updown-5m-200", now=1800000200.0,
+                )
+                self.assertTrue(r.uncertain)
+                self.assertTrue(ex_to.uncertain_halt)
+                self.assertTrue(ex_to.check_halt()[0])
+                mock_alert.assert_called()
+
+            # 2. 20 consecutive rejections (>70%) trigger degraded_halt
+            with patch("runtime.live_executor.send_alert") as mock_alert2:
+                ex_deg = LiveExecutor(
+                    enabled=True,
+                    client=_StubClobClient(response={"filled_shares": 0.0, "status": "unfilled"}),
+                    kill_switch_path=tmp_p / "KS2",
+                    shadow_log_path=tmp_p / "sh2.jsonl",
+                )
+                for i in range(20):
+                    ex_deg.execute_fak_buy(
+                        token_id="tok_u", side="Up", size=5.0, limit_price=0.50,
+                        signal_price=0.49, slug="btc-updown-5m-200", now=1800000200.0 + i,
+                    )
+                self.assertTrue(ex_deg.degraded_halt)
+                self.assertTrue(ex_deg.check_halt()[0])
+                mock_alert2.assert_called()
+
+    def test_runner_routes_live_vs_paper_cooling_and_respects_kill_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            ks = tmp_p / "KILL_SWITCH"
+            client = _StubClobClient(response={"filled_shares": 5.0, "avg_price": 0.51, "fee_usd": 0.04, "order_id": "live-99"})
+            ex = LiveExecutor(enabled=True, client=client, kill_switch_path=ks, shadow_log_path=tmp_p / "sh.jsonl")
+            runner = PaperRunner(ledger_dir=tmp_p / "ledger", live_executor=ex)
+            runner.active_tokens = {"token_up": "tok_u", "token_down": "tok_d"}
+            t0 = 1800000000.0
+            runner.start_window("btc-updown-5m-1800000000", t0, t0 + 300.0, 100000.0)
+
+            # Live mode (0 losses): must route to LiveExecutor with real fee $0.04
+            spot = _spot(price=100120.0, open_price=100000.0, vol=14.0, vel=0.5, t=t0 + 100.0)
+            runner.step(t0 + 100.0, spot, _book(0.49, 0.50, t=t0 + 100.0), _book(0.49, 0.50, t=t0 + 100.0), replay_mode=False)
+            self.assertEqual(len(client.calls), 1)
+            self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+            self.assertAlmostEqual(runner.pos_up.cash, 5.0 * 0.51 + 0.04, places=4)
+
+            # Trigger 3 consecutive losses -> circuit_breaker enters "paper" cooling mode -> must NOT hit LiveExecutor
+            for i in range(3):
+                runner.circuit_breaker.record_round_result(-2.0, True, t0 + 300.0 + i * 300.0)
+            self.assertEqual(runner.circuit_breaker.trading_mode(t0 + 1200.0), "paper")
+            runner.start_window("btc-updown-5m-1800001200", t0 + 1200.0, t0 + 1500.0, 100000.0)
+            spot2 = _spot(price=100120.0, open_price=100000.0, vol=14.0, vel=0.5, t=t0 + 1300.0)
+            runner.step(t0 + 1300.0, spot2, _book(0.49, 0.50, t=t0 + 1300.0), _book(0.49, 0.50, t=t0 + 1300.0), replay_mode=False)
+            self.assertEqual(len(client.calls), 1, "Paper cooling mode must route orders to paper, not LiveExecutor")
+
+            # Activate KILL_SWITCH -> must block opening new entries altogether
+            ks.write_text("1", encoding="utf-8")
+            runner.circuit_breaker.record_round_result(3.0, True, t0 + 1500.0)
+            self.assertEqual(runner.circuit_breaker.trading_mode(t0 + 1800.0), "live")
+            runner.start_window("btc-updown-5m-1800001800", t0 + 1800.0, t0 + 2100.0, 100000.0)
+            spot3 = _spot(price=100120.0, open_price=100000.0, vol=14.0, vel=0.5, t=t0 + 1900.0)
+            runner.step(t0 + 1900.0, spot3, _book(0.49, 0.50, t=t0 + 1900.0), _book(0.49, 0.50, t=t0 + 1900.0), replay_mode=False)
+            self.assertEqual(len(client.calls), 1, "KILL_SWITCH must prevent live order submission")
+            self.assertAlmostEqual(runner.pos_up.shares, 0.0, places=4)
+
+    def test_pipeline_book_ws_sustained_disconnect_alert_and_recovery(self):
+        drv = PipelineDriver.__new__(PipelineDriver)
+        drv.book_ws = MagicMock(connected=False, last_error="HTTP 403")
+        drv._book_ws_down_since_mono = 0.0
+        drv._book_ws_alerted = False
+
+        with patch("runtime.pipeline.send_alert") as mock_alert:
+            drv._check_book_ws_health(100.0, down_threshold_s=60.0)
+            mock_alert.assert_not_called()
+            drv._check_book_ws_health(140.0, down_threshold_s=60.0)
+            mock_alert.assert_not_called()
+            # >= 60s disconnected triggers error alert
+            drv._check_book_ws_health(165.0, down_threshold_s=60.0)
+            self.assertTrue(drv._book_ws_alerted)
+            self.assertEqual(mock_alert.call_args[0][0], "book_ws_sustained_down")
+
+            # Reconnect triggers recovery alert and resets state
+            drv.book_ws.connected = True
+            drv._check_book_ws_health(180.0, down_threshold_s=60.0)
+            self.assertFalse(drv._book_ws_alerted)
+            self.assertEqual(mock_alert.call_args[0][0], "book_ws_recovered")
 
 
 if __name__ == "__main__":

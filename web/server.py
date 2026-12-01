@@ -2516,7 +2516,13 @@ class QuantHandler(BaseHTTPRequestHandler):
             self.send_json(_get_system_status(force_storage=force))
         elif path == "/api/batches":
             available = (
-                sorted([d.name for d in config.LEDGERS_DIR.iterdir() if d.is_dir() and d.name.startswith("v")])
+                sorted([
+                    d.name for d in config.LEDGERS_DIR.iterdir()
+                    if d.is_dir()
+                    and not d.name.startswith(".")
+                    and "_archive_" not in d.name
+                    and (d.name.startswith(("v", "s")) or (d / "summary.jsonl").exists() or (d / "live.json").exists())
+                ])
                 if config.LEDGERS_DIR.exists() else []
             )
             self.send_json({"batches": available, "current_batch": config.BATCH_ID})
@@ -2683,7 +2689,13 @@ class QuantHandler(BaseHTTPRequestHandler):
                     len(active.get("actions") or []),
                 )
             available_batches = (
-                tuple(sorted([d.name for d in config.LEDGERS_DIR.iterdir() if d.is_dir() and d.name.startswith("v")]))
+                tuple(sorted([
+                    d.name for d in config.LEDGERS_DIR.iterdir()
+                    if d.is_dir()
+                    and not d.name.startswith(".")
+                    and "_archive_" not in d.name
+                    and (d.name.startswith(("v", "s")) or (d / "summary.jsonl").exists() or (d / "live.json").exists())
+                ]))
                 if config.LEDGERS_DIR.exists() else ()
             )
             today_cal = datetime.datetime.now(_display_tz()).strftime("%Y-%m-%d")

@@ -1,4 +1,4 @@
-"""PM-Quant Configuration & Single Source of Truth (v3.6).
+"""PM-Quant Configuration & Single Source of Truth (s1.0).
 
 All model parameters, version identity, and filesystem layout are derived here.
 No version logic or branching should exist in downstream modules.
@@ -6,8 +6,8 @@ No version logic or branching should exist in downstream modules.
 import os
 from pathlib import Path
 
-# Semantic Version Identity (v<Major>.<Minor>)
-VERSION = "v3.6"
+# Semantic Version Identity (e.g. v3.6 / s1.0)
+VERSION = "s1.0"
 BATCH_ID = VERSION
 
 # Root Directory

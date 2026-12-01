@@ -26,6 +26,7 @@ from core.estimator import estimate_p_fair, compute_adaptive_vol_floor
 from core.difficulty import score_round_profit_difficulty
 from core.execution import plan_order_actions, taker_fee_per_share
 from core.circuit_breaker import CircuitBreaker
+from runtime.live_executor import is_kill_switch_active
 from runtime.retention import is_replay_archive_allowed
 from sim.matcher import QueueMatcher, is_books_consistent
 
@@ -195,8 +196,10 @@ class PaperRunner:
                 return float(val)
         return None
 
-    def __init__(self, ledger_dir=None, async_live_write: bool = False):
+    def __init__(self, ledger_dir=None, async_live_write: bool = False, live_executor=None):
         self.ledger_dir = Path(ledger_dir) if ledger_dir else config.CURRENT_LEDGER_DIR
+        self.live_executor = live_executor
+        self.active_tokens: Dict[str, str] = {}
         self.summary_file = self.ledger_dir / "summary.jsonl"
         self.live_file = self.ledger_dir / "live.json"
         self.windows_dir = self.ledger_dir / "windows"
@@ -976,11 +979,16 @@ class PaperRunner:
         filled: float,
         vwap: float,
         reject_reason: Optional[str],
+        fee_override: Optional[float] = None,
     ):
-        """统一处理 Taker IOC 的成交记账或拒单记录（同步/非阻塞异步在途共用）。"""
+        """统一处理 Taker IOC 的成交记账或拒单记录（同步/非阻塞异步在途/实盘共用）。"""
         if filled > 1e-6 and reject_reason is None:
             px = round(vwap, 6)
-            fee = round(filled * taker_fee_per_share(px, config.PARAMS["TAKER_FEE_RATE"]), 4)
+            fee = (
+                round(float(fee_override), 4)
+                if fee_override is not None
+                else round(filled * taker_fee_per_share(px, config.PARAMS["TAKER_FEE_RATE"]), 4)
+            )
             if is_buy:
                 if action.side == "Down":
                     self.pos_down.shares += filled
@@ -1661,6 +1669,16 @@ class PaperRunner:
             self.min_opp_ask_seen = None
 
         cb_active, cb_reason = self.circuit_breaker.is_active(now)
+        if not replay_mode:
+            ks_path = getattr(self.live_executor, "kill_switch_path", None) if self.live_executor is not None else None
+            if is_kill_switch_active(ks_path):
+                cb_active = True
+                cb_reason = "KILL_SWITCH 紧急开关已激活（只撤不开新仓）"
+            elif self.live_executor is not None and self.live_executor.enabled:
+                exec_halted, exec_reason = self.live_executor.check_halt()
+                if exec_halted:
+                    cb_active = True
+                    cb_reason = exec_reason
         # No artificial $10 floor: once the bankroll is exhausted the policy
         # must see the real (possibly negative) free balance after subtracting
         # capital already committed in this window (including in-flight pending
@@ -1968,6 +1986,38 @@ class PaperRunner:
                 self._apply_taker_outcome(
                     fill_ts=fill_ts, now=now, action=action, want=want,
                     is_buy=is_buy, filled=filled, vwap=vwap, reject_reason=reject_reason,
+                )
+            elif (
+                self.live_executor is not None
+                and self.live_executor.enabled
+                and not replay_mode
+                and is_buy
+                and self.circuit_breaker.trading_mode(now) == "live"
+            ):
+                tok_key = "token_down" if action.side == "Down" else "token_up"
+                token_id = str(self.active_tokens.get(tok_key) or "")
+                sig_px_live = float(action.price if action.price is not None else ioc_limit_px)
+                live_res = self.live_executor.execute_fak_buy(
+                    token_id=token_id,
+                    side=action.side,
+                    size=want,
+                    limit_price=ioc_limit_px,
+                    signal_price=sig_px_live,
+                    slug=self.current_slug,
+                    intent=str(getattr(action, "intent", "") or action.action),
+                    now=now,
+                )
+                live_fill_ts = now + (live_res.latency_ms / 1000.0)
+                self._apply_taker_outcome(
+                    fill_ts=live_fill_ts,
+                    now=now,
+                    action=action,
+                    want=want,
+                    is_buy=True,
+                    filled=live_res.filled_shares,
+                    vwap=live_res.avg_price,
+                    reject_reason=live_res.reject_reason,
+                    fee_override=live_res.fee_usd,
                 )
             elif (
                 async_taker_delay
@@ -2677,6 +2727,7 @@ class PaperRunner:
             "micro_regime": micro_regime,
             "snr": snr,
             "circuit_breaker": self.circuit_breaker.get_status(now),
+            "live_executor": (self.live_executor.get_status() if self.live_executor is not None else None),
             "equity": round(total_equity, 2),
             "committed_cost": round(pos_committed, 2),
             "reserved_orders_cost": round(reserved_orders, 2),

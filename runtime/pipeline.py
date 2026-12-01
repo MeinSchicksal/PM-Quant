@@ -22,6 +22,7 @@ from runtime.alerts import notify as send_alert
 from runtime.market_feed import MarketFeed
 from runtime.retention import cleanup_old_data
 from runtime.runner import PaperRunner
+from runtime.live_executor import LiveExecutor
 from runtime.trade_stream import TradeStreamClient
 from runtime.ws_feeds import BinanceSpotWSClient, PolymarketBookWSClient
 
@@ -73,7 +74,8 @@ class PipelineDriver:
         self._lock_fh = None
         self._check_existing_pipeline()
         self.feed = MarketFeed()
-        self.runner = PaperRunner(async_live_write=True)
+        self.live_executor = LiveExecutor()
+        self.runner = PaperRunner(async_live_write=True, live_executor=self.live_executor)
         ws_proxy = (self.feed.session.proxies or {}).get("https") or (self.feed.session.proxies or {}).get("http")
         self._wake_event = threading.Event()
         self.trade_stream = TradeStreamClient(record_raw=True, proxy=ws_proxy, wake_event=self._wake_event)
@@ -96,6 +98,8 @@ class PipelineDriver:
         self._clock_future = None
         self._last_cleanup_mono = 0.0
         self._last_clock_mono = 0.0
+        self._book_ws_down_since_mono = 0.0
+        self._book_ws_alerted = False
         self._resources_closed = False
         self.running = True
         self._write_pid()
@@ -137,6 +141,40 @@ class PipelineDriver:
 
     def _write_pid(self):
         PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+
+    def _check_book_ws_health(self, now_mono: float, down_threshold_s: float = 60.0):
+        """Monitor Polymarket CLOB Book WS for sustained disconnects (REST degradation)."""
+        if bool(getattr(self.book_ws, "connected", False)):
+            if self._book_ws_alerted:
+                down_dur = max(0.0, now_mono - self._book_ws_down_since_mono) if self._book_ws_down_since_mono > 0 else 0.0
+                send_alert(
+                    "book_ws_recovered",
+                    "盘口 WS 已恢复实时推送",
+                    f"Polymarket Book WS 已恢复连接（本次断连约 {down_dur:.0f}s）。",
+                    level="info",
+                    cooldown_s=60.0,
+                )
+            self._book_ws_down_since_mono = 0.0
+            self._book_ws_alerted = False
+            return
+
+        if self._book_ws_down_since_mono <= 0.0:
+            self._book_ws_down_since_mono = now_mono
+            return
+
+        down_dur = now_mono - self._book_ws_down_since_mono
+        if down_dur >= down_threshold_s:
+            err = str(getattr(self.book_ws, "last_error", "") or "unknown")[:160]
+            if not self._book_ws_alerted:
+                print(f"\n[Pipeline] WARNING: Polymarket Book WS disconnected for {down_dur:.0f}s (REST fallback active, err={err})")
+            self._book_ws_alerted = True
+            send_alert(
+                "book_ws_sustained_down",
+                "盘口 WS 持续断连退化告警",
+                f"Polymarket Book WS 已连续断开 {down_dur:.0f}s，当前退化为慢速 REST 轮询，建议检查网络/节点。最近错误: {err}",
+                level="error",
+                cooldown_s=600.0,
+            )
 
     def _cleanup_pid(self):
         if PID_FILE.exists():
@@ -536,8 +574,10 @@ class PipelineDriver:
                     tokens_label = f"UP={active_tokens.get('token_up', 'Pending')[:10]}..." if active_tokens.get('token_up') else "Pending"
                     print(f"[Pipeline] Tokens: {tokens_label} | Poly Strike S0: ${poly_open:,.2f} ({'official' if is_official_open else 'provisional'}) | Binance S0: ${binance_open:,.2f}")
 
-                    # Update WebSocket subscription targets
+                    # Update WebSocket subscription targets & live executor token cache
                     token_list = [t for t in (active_tokens.get("token_up"), active_tokens.get("token_down")) if t]
+                    self.runner.active_tokens = dict(active_tokens)
+                    self.live_executor.prewarm_tokens(active_tokens.get("token_up"), active_tokens.get("token_down"))
                     self.trade_stream.set_active_targets([slug], token_list)
                     self.book_ws.set_tokens(token_list)
 
@@ -562,6 +602,8 @@ class PipelineDriver:
                         active_tokens = self.feed.resolve_tokens(slug)
                         if active_tokens.get("token_up"):
                             t_retry = [t for t in (active_tokens.get("token_up"), active_tokens.get("token_down")) if t]
+                            self.runner.active_tokens = dict(active_tokens)
+                            self.live_executor.prewarm_tokens(active_tokens.get("token_up"), active_tokens.get("token_down"))
                             self.trade_stream.set_active_targets([slug], t_retry)
                             self.book_ws.set_tokens(t_retry)
 
@@ -767,6 +809,9 @@ class PipelineDriver:
                     net_summary["spot_ws_connected"] = bool(self.spot_ws.connected)
                     net_summary["book_ws_connected"] = bool(self.book_ws.connected)
                     net_summary["book_ws_msgs"] = int(self.book_ws.msg_count)
+                    if getattr(self.book_ws, "last_error", ""):
+                        net_summary["book_ws_last_error"] = str(self.book_ws.last_error)[:180]
+                    self._check_book_ws_health(loop_mono)
                     net_summary["book_empty"] = bool(
                         (b_up.best_bid is None and b_up.best_ask is None)
                         or (b_dn.best_bid is None and b_dn.best_ask is None)
