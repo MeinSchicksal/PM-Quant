@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-title" content="PM-Quant">
   <title>PM-Quant · BTC 5分钟量化交易终端</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 22V10m0 12h16M11 18l4-5 4 2 5-6' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=3.6.21">
+  <link rel="stylesheet" href="/static/style.css?v=1.0.1">
 </head>
 <body data-page="overview">
   <!-- LEFT SIDEBAR: navigation + data-source connection status -->
@@ -22,6 +22,7 @@
         <span class="brand-name">PM-QUANT</span>
       </a>
       <span class="brand-version" id="page-version">s1.0</span>
+      <span class="brand-mode-tag" id="page-run-mode" hidden>纸面</span>
     </div>
 
     <div class="sidebar-top">
@@ -1186,19 +1187,23 @@
           </div>
         </div>
         <div class="guide-section">
-          <h3 class="guide-section-title">三、v3.6 自适应低波定价与纯 Taker 控仓规则</h3>
+          <h3 class="guide-section-title">三、s1.0 纯 Taker 策略核与实盘风控规则</h3>
           <div class="guide-list">
             <div class="guide-item">
               <span class="guide-tag tag-ok">主动吃单</span>
-              <div class="guide-desc">采用 <strong>纯 Taker IOC 吃单 + 慢速波动率自适应地板（11~14 bps）</strong>：持续低波安静市平滑释放被过度压扁的错价机会，一旦波动抬升 0ms 锁定 14+ bps 防抢跑。</div>
+              <div class="guide-desc">采用 <strong>v3.5 纯 Taker IOC 策略核 + 稳健 14 bps 波动地板</strong>（滑点硬锁 +$0.02、首仓价格上限 <strong>$0.74</strong>），只在扣除手续费后具备充足正期望净边际时主动出击。</div>
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-warn">节奏控仓</span>
-              <div class="guide-desc"><strong>前 20 秒</strong>校准基准价 → <strong>早盘（20~60s）</strong>限轻仓 5 股严禁早加仓 → <strong>中盘（60~270s）</strong>解锁顺势加仓（价格上限 <strong>$0.65</strong>，防下跌摊平）→ <strong>尾盘 30s</strong>停开新仓、最后 15s 冻结。</div>
+              <div class="guide-desc"><strong>前 20 秒</strong>校准基准价 → <strong>早盘（20~60s）</strong>限轻仓 5 股严禁早加仓 → <strong>中盘（60~270s）</strong>解锁错价加仓（价格上限 <strong>$0.65</strong>，模型概率健康时吃盘口折价）→ <strong>尾盘 30s</strong>停开新仓、最后 15s 冻结。</div>
             </div>
             <div class="guide-item">
               <span class="guide-tag tag-ok">终局反转</span>
-              <div class="guide-desc">确认方向反转且对侧具备独立正期望（价格上限 <strong>$0.64</strong>）时，按终局保本模型一次性买入 <strong>5~12 整数股</strong>（单窗最多翻面 1 次且受总成本硬封顶，严防双杀）。</div>
+              <div class="guide-desc">确认方向反转且对侧具备独立正期望（价格上限 <strong>$0.64</strong>）时，按终局保本模型一次性买入 <strong>5~12 整数股</strong>（单窗最多翻面 1 次且受总成本硬封顶，并锁定翻后方向防反向误加）。</div>
+            </div>
+            <div class="guide-item">
+              <span class="guide-tag tag-warn">实盘护栏</span>
+              <div class="guide-desc"><strong>日亏 $50 硬熔断</strong>（达线停开新仓、次日恢复）+ <strong>连亏 3 次自动转模拟冷却</strong>（冷却期不入账、看板隐藏成本收益，模拟盈利 1 次自动恢复实盘）+ <strong>KILL_SWITCH</strong> 1 秒急停与开窗前真实 USDC.e 余额对账。</div>
             </div>
           </div>
         </div>
@@ -1298,6 +1303,6 @@
   <!-- Interactive Toast Feedback -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=3.6.20"></script>
+  <script src="/static/app.js?v=1.0.1"></script>
 </body>
 </html>

@@ -3486,6 +3486,15 @@ function updateMarket(live) {
   // Risk & Circuit Breaker Status
   const cb = live.circuit_breaker || {};
   const apiGuard = live.api_schema_guard || {};
+  const liveExec = live.live_executor || {};
+  const modeTag = $("page-run-mode");
+  if (modeTag) {
+    const isLiveMode = Boolean(liveExec && liveExec.enabled);
+    modeTag.hidden = false;
+    modeTag.textContent = isLiveMode ? "实盘" : "纸面";
+    modeTag.className = isLiveMode ? "brand-mode-tag is-live" : "brand-mode-tag";
+    modeTag.title = isLiveMode ? "当前为真钱实盘模式 (PM_LIVE_TRADING=1)" : "当前为纸面模拟模式";
+  }
   const nowSec = live.server_time ? Number(live.server_time) : (Date.now() / 1000);
   const hbAge = live.now ? Math.max(0, nowSec - Number(live.now)) : 0;
   const riskPill = $("market-risk-pill");
@@ -3511,9 +3520,18 @@ function updateMarket(live) {
     } else if (apiGuard.paused) {
       riskPill.className = "status-pill status-critical";
       riskText.textContent = "接口异常暂停";
+    } else if (liveExec.enabled && liveExec.halted) {
+      riskPill.className = "status-pill status-critical";
+      riskText.textContent = liveExec.kill_switch ? "实盘急停 (KILL_SWITCH)" : "实盘已锁停";
+      riskPill.title = liveExec.halt_reason || "实盘执行器已安全锁停";
     } else if (cb.active || cb.tripped) {
       riskPill.className = "status-pill status-critical";
       riskText.textContent = translateCircuitBreakerReason(cb.reason);
+    } else if (cb.paper_cooling || live.paper_cooling_hidden) {
+      const needWins = Math.max(1, Number(cb.cooling_profits_left || 1));
+      riskPill.className = "status-pill status-warn";
+      riskText.textContent = `模拟冷却中（盈利 ${needWins} 次恢复）`;
+      riskPill.title = "连亏触发模拟冷却：不计入账本与收益，模拟盈利达标后自动恢复";
     } else if (hbAge > 15) {
       riskPill.className = "status-pill status-warn";
       riskText.textContent = "心跳延迟";
