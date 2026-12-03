@@ -216,6 +216,9 @@ def cmd_web(port: int = 8900, open_browser: bool = True):
 
 def cmd_test():
     import unittest
+    # v3.7: legacy regression suites assert the v3.6 core behaviour. The
+    # pm-live strategy tests enable USE_LIVE_STRATEGY explicitly in setUp.
+    config.PARAMS["USE_LIVE_STRATEGY"] = False
     loader = unittest.TestLoader()
     suite = loader.discover(str(ROOT / "tests"))
     runner = unittest.TextTestRunner(verbosity=2)

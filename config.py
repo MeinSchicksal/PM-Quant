@@ -1,4 +1,4 @@
-"""PM-Quant Configuration & Single Source of Truth (v3.6).
+"""PM-Quant Configuration & Single Source of Truth (v3.7).
 
 All model parameters, version identity, and filesystem layout are derived here.
 No version logic or branching should exist in downstream modules.
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 # Semantic Version Identity (v<Major>.<Minor>)
-VERSION = "v3.6"
+VERSION = "v3.7"
 BATCH_ID = VERSION
 
 # Root Directory
@@ -23,6 +23,18 @@ def _env_float(name: str, default: float) -> float:
         return val if val >= 0.0 else default
     except ValueError:
         return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_str(name: str, default: str) -> str:
+    raw = os.environ.get(name)
+    return str(raw).strip() or default if raw is not None else default
 
 
 # Core Physical & Economic Parameters (v3.3: Weighted Maker/Taker Routing + Paced Inventory + Payoff-Driven Flip)
@@ -206,6 +218,51 @@ PARAMS = {
     "CRITICAL_FREE_DISK_GB": 0.8,       # Pause raw 1_market writes if free disk still < 0.8 GB after cleanup
     "MAX_DATA_DIR_MB": 4096.0,          # Rolling quota cap (4 GB) for the entire data/ directory
     "MAX_TODAY_MARKET_MB": 1536.0,      # Same-day raw market volume cap (1.5 GB) before auto-pausing recording
+
+    # 10. v3.7 pm-live strategy in pure-paper mode ------------------------------------
+    # v3.7 keeps the pm-quant simulator/ledger but routes decisions through the
+    # pure strategy core ported from pm-live. No exchange/OMS/redeem code exists.
+    "USE_LIVE_STRATEGY": _env_bool("PM_USE_LIVE_STRATEGY", True),
+    "LIVE_STRATEGY": {
+        # Production values of pm-live build_config (overridable by env for A/B on the server).
+        "invert_signals": _env_bool("PM_LIVE_INVERT", True),
+        "taker_fee_rate": _env_float("PM_LIVE_TAKER_FEE_RATE", 0.05),
+        "buy_fee_in_shares": True,
+        "fee_model": "linear_conservative",
+        "taker_ioc_slippage_ticks": 0.02,
+        "taker_slippage_headroom_l1": 0.05,
+        "taker_slippage_ticks_l1": 0.03,
+        "taker_slippage_headroom_l2": 0.10,
+        "taker_slippage_ticks_l2": 0.04,
+        "taker_reject_cooldown_s": 0.80,
+        "signal_persist_s": _env_float("PM_LIVE_SIGNAL_PERSIST_S", 0.0),
+        "entry_max_price": 0.74,
+        "pyramid_max_price": 0.65,
+        "max_taker_spread": 0.04,
+        "pyramid_max_spread": 0.04,
+        "flip_max_spread": 0.05,
+        "auto_exit_enabled": _env_bool("PM_LIVE_AUTO_EXIT", True),
+        "auto_tp_min_hold_s": 8.0,
+        "auto_tp_min_profit_usd": 0.15,
+        "auto_tp_min_profit_pct": 0.35,
+        "auto_tp_trail_drawdown": 0.07,
+        "auto_tp_adverse_vel_bps": 6.0,
+        "auto_tp_near_line_tau_s": 75.0,
+        "auto_tp_near_line_min_bid": 0.75,
+        "auto_tp_near_line_max_gap_usd": 15.0,
+        "auto_sl_min_hold_s": 50.0,
+        "auto_sl_max_tau_s": 130.0,
+        "auto_sl_max_prob": 0.25,
+        "auto_sl_min_loss_usd": 0.15,
+        "auto_sl_persist_s": 15.0,
+        "auto_sl_min_bid": 0.12,
+        "auto_sl_max_bid": 0.28,
+        "auto_exit_floor_slip_ticks": 0.03,
+        "auto_exit_max_attempts": 2,
+        # Paper realism (v3.7 only): emulate CLOB V2 fixed-notional FAK buys.
+        "sim_fak_budget_pricing": _env_bool("PM_SIM_FAK_BUDGET", True),
+        "sim_latency_scenario": _env_str("PM_SIM_LATENCY", "rtt"),
+    },
 }
 
 

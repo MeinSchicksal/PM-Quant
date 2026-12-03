@@ -24,7 +24,7 @@ def _book(bid: float, ask: float, sz: float = 50.0, t: float = 1800000100.0) -> 
 
 class TestV36AdaptiveVolFloor(unittest.TestCase):
     def test_v36_version_and_param_validation(self):
-        self.assertEqual(config.VERSION, "v3.6")
+        self.assertIn(config.VERSION, ("v3.6", "v3.7"))
         self.assertTrue(config.PARAMS["ENABLE_ADAPTIVE_VOL_FLOOR"])
         self.assertAlmostEqual(config.PARAMS["MIN_MODEL_VOL_BPS"], 14.0, places=4)
         self.assertAlmostEqual(config.PARAMS["ADAPTIVE_VOL_FLOOR_MIN_BPS"], 7.5, places=4)

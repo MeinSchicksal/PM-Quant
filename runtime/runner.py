@@ -27,6 +27,7 @@ from core.difficulty import score_round_profit_difficulty
 from core.execution import plan_order_actions, taker_fee_per_share
 from core.circuit_breaker import CircuitBreaker
 from runtime.retention import is_replay_archive_allowed
+from runtime.live_policy_adapter import LivePolicyAdapter
 from sim.matcher import QueueMatcher, is_books_consistent
 
 
@@ -109,6 +110,17 @@ class PaperRunner:
         - In offline replay mode (or when no RTT measurement is available), uses the
           deterministic configured `LATENCY_S` / `CANCEL_LATENCY_S` fallback.
         """
+        ls = config.PARAMS.get("LIVE_STRATEGY", {}) or {}
+        if (
+            not replay_mode
+            and bool(config.PARAMS.get("USE_LIVE_STRATEGY", False))
+            and str(ls.get("sim_latency_scenario", "rtt")).lower() == "cross_continent"
+        ):
+            # pm-live measured 25 real FAK orders on a 1 vCPU cross-continent VPS:
+            # median 1225ms / p90 3570ms / max 5808ms end-to-end. Lognormal fit
+            # (sigma from p90/p50) reproduces that win/lose asymmetry in paper.
+            simulated = random.lognormvariate(math.log(1.225), 0.835)
+            return max(0.15, min(5.81, float(simulated)))
         key = "CANCEL_LATENCY_S" if is_cancel else "LATENCY_S"
         base = float(config.PARAMS.get(key, config.PARAMS.get("LATENCY_S", 0.18)))
         if base <= 1e-9:
@@ -277,7 +289,15 @@ class PaperRunner:
         self._last_hist_t = 0.0
         self._last_wait_dec_t = 0.0
         self._last_live_write_t = 0.0
+        # v3.7: pm-live pure-strategy adapter (lazy; only built if enabled).
+        self._live_policy = None
         self._load_ledger_history()
+
+    def _get_live_policy(self) -> "LivePolicyAdapter":
+        if self._live_policy is None:
+            overrides = config.PARAMS.get("LIVE_STRATEGY", {})
+            self._live_policy = LivePolicyAdapter(overrides)
+        return self._live_policy
 
     def _load_ledger_history(self):
         """Stream summary.jsonl with O(1) memory to restore PnL, settled slugs, and recent CircuitBreaker state."""
@@ -1026,6 +1046,18 @@ class PaperRunner:
                 "reason": reject_reason or "empty/one-sided book, no visible liquidity"
             })
 
+    def _use_budget_fill(self, is_buy: bool) -> bool:
+        """v3.7 paper realism: emulate CLOB V2 fixed-notional FAK buys."""
+        if not is_buy or not bool(config.PARAMS.get("USE_LIVE_STRATEGY", False)):
+            return False
+        ls = config.PARAMS.get("LIVE_STRATEGY", {}) or {}
+        return bool(ls.get("sim_fak_budget_pricing", True))
+
+    def _ioc_fill(self, book: OrderBook, want: float, limit_price: float, is_buy: bool):
+        if self._use_budget_fill(is_buy):
+            return self.matcher.taker_budget_ioc_fill(book, want, limit_price, is_buy=True)
+        return self.matcher.taker_ioc_fill(book, want, limit_price, is_buy=is_buy)
+
     def _evaluate_delayed_taker_fill(
         self,
         action: Decision,
@@ -1051,9 +1083,7 @@ class PaperRunner:
             and not is_books_consistent(post_up, post_dn, tolerance=book_tol)
         ):
             return 0.0, 0.0, f"{lat_ms}ms 延迟后双边盘口数据损坏/不一致，IOC 放弃成交"
-        filled, vwap = self.matcher.taker_ioc_fill(
-            post_book, want, limit_price=ioc_limit_px, is_buy=is_buy
-        )
+        filled, vwap = self._ioc_fill(post_book, want, ioc_limit_px, is_buy)
         if filled <= 1e-6:
             reject_reason = (
                 f"{lat_ms}ms 延迟后盘口已移动 (原信号价 {action.price:.2f}, IOC限价 {ioc_limit_px:.2f}, "
@@ -1790,14 +1820,32 @@ class PaperRunner:
         elif is_deadman_active:
             decision = Decision(action="wait", reason=f"Dead-man switch active: {deadman_reason}")
         else:
-            decision = plan_decision(
-                self.pos_up, self.pos_down, book_up, book_down, spot, tau, eval_params,
-                circuit_breaker_active=cb_active, circuit_breaker_reason=cb_reason,
-                p_fair=p_fair,
-                entries_count=self.entries_count,
-                regime_info=regime_info,
-                quote_attempts=getattr(self, "quote_attempts", 0)
-            )
+            use_live_strategy = bool(eval_params.get("USE_LIVE_STRATEGY", False))
+            live_exit = None
+            if use_live_strategy:
+                # pm-live auto TP/SL is a FAK SELL (taker_unwind); it takes priority
+                # over any new entry decision on the same frame.
+                live_exit = self._get_live_policy().auto_exit(
+                    self.pos_up, self.pos_down, book_up, book_down, spot,
+                    tau, now, p_fair, eval_params,
+                )
+            if live_exit is not None:
+                decision = live_exit
+            elif use_live_strategy:
+                decision = self._get_live_policy().decide(
+                    self.pos_up, self.pos_down, book_up, book_down, spot,
+                    tau, now, eval_params, cb_active, cb_reason, p_fair,
+                    self.entries_count,
+                )
+            else:
+                decision = plan_decision(
+                    self.pos_up, self.pos_down, book_up, book_down, spot, tau, eval_params,
+                    circuit_breaker_active=cb_active, circuit_breaker_reason=cb_reason,
+                    p_fair=p_fair,
+                    entries_count=self.entries_count,
+                    regime_info=regime_info,
+                    quote_attempts=getattr(self, "quote_attempts", 0)
+                )
         if (
             replay_mode
             or decision.action != "wait"
@@ -2065,7 +2113,12 @@ class PaperRunner:
                     is_buy=is_buy, filled=filled, vwap=vwap, reject_reason=reject_reason,
                 )
             else:
-                filled, vwap = self.matcher.taker_fill(target_book, want, is_buy=is_buy)
+                if self._use_budget_fill(is_buy):
+                    filled, vwap = self.matcher.taker_budget_ioc_fill(
+                        target_book, want, ioc_limit_px, is_buy=True
+                    )
+                else:
+                    filled, vwap = self.matcher.taker_fill(target_book, want, is_buy=is_buy)
                 if action.action == "taker_hedge" and filled > 1e-6:
                     held_basis = (
                         self.pos_up.avg_price if action.side == "Down"

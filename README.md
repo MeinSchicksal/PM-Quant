@@ -1,6 +1,8 @@
-# PM-Quant (`v3.6`)
+# PM-Quant (`v3.7` · 纯纸面 / pm-live 策略核)
 
-面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。当前版本仅包含纸面仿真执行器，不含实盘下单适配器，所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果。
+面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。`v3.7` 在 `v3.6` 的拟真撮合与账本底座上，接入 `pm-live` 的**纯策略核**（分档动态 FAK 缓冲、反向买、微观结构防毒门控、盘中自动止盈/止损），**不含任何实盘下单、核单、赎回代码**。所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果，可在独立服务器上直接观察策略表现。
+
+> 策略来源：`D:/pm-live/strategy/{types,estimator,fees,policy}.py`（纯函数、零 IO）。其 exchange / oms / risk / redeem 模块**未移植**。原 `core/policy.py` 保留作 A/B 对照，设 `PM_USE_LIVE_STRATEGY=0` 即回退。
 
 ## 1. 核心设计目标
 
@@ -9,7 +11,7 @@
 3. **版本与账本隔离**：所有策略参数与版本身份统一由 `config.py` 定义，账本按版本隔离存储在 `data/2_ledgers/<VERSION>/`。
 4. **轻量 7×24 运行**：极简依赖（仅 `requests` 与 `websockets`），面向低配 Linux 服务器（2C / 1G~2G RAM / 30G 硬盘）长期无人值守运行，自带 Web 监控看板（含总览周期切换、独立收益账单与 288 格全天难度矩阵）、数据自动保留清理与可选手机告警。
 
-## 2. 策略概览（`v3.6`：慢降自适应波动地板 + 实时穿线防绞肉 + 真顺势加仓 + 保本翻面）
+## 2. 策略概览（v3.6 对照核 + v3.7 pm-live 策略增强）
 
 - **定价模型（`core/estimator.py`）**：基于实时现货（默认 Coinbase BTC/USD）、跨链基差 EMA 校准与最后 60 秒已锁定均值，采用胖尾 Student-t（`df=5`）估计到期 Chainlink 60s TWAP 胜率 `P*`，并叠加快慢双周期（20s / 5m 取大）实时波动率与**慢降自适应波动地板（`7.5 ~ 14.0 bps`，快升慢降包络）**。
 - **纯 Taker IOC 执行与风控（`core/policy.py`, `core/execution.py`）**：
@@ -22,11 +24,19 @@
   - **真·顺势加仓**：仅当己侧 `P* ≥ 首仓 P* + 2%`（严禁下跌摊平）、`Live Chop < 2`、加仓价 `≤ $0.66` 且 `≤ 均价 + $0.15` 时允许加至 10 股；
   - **终局导向动态整数股反手（Flip）**：确认反转且对侧具备独立正 EV（价格 `≤ $0.64`）时，一次性买入 **5~12 整数股**确保终局保本，受单窗最多 1 次翻面、单窗累计成本 `$14` 封顶与保本滑点硬锁约束。
 
+**v3.7 默认启用的 pm-live 策略增强（`strategy/policy.py`，纯纸面执行）**：
+
+- 分档动态 FAK 缓冲：净边际高出动态门槛 5/10 个百分点时，限价缓冲由 `+2¢` 放宽到 `+3¢/+4¢`，代码级硬顶 `4¢`，逐 tick 正边际硬锁不变；反向买模式下自动锁回基础缓冲；
+- 反向买（`PM_LIVE_INVERT=1`，pm-live 线上生产默认）：仅在原策略触发时反手买对侧，杜绝假边际抄深水底；改回正向设 `0`；
+- 微观结构防毒门控：卖一挂单量/有效深度/买盘支撑/买卖失衡比四重门槛 + 可选错价持续确认，滤掉薄盘一触即碎的毒单；
+- 盘中自动止盈（冲高回落 / 现货反向急冲 / 尾盘贴线三种苗头锁利）与有耐心的自动止损（持仓 50s 后 + 连续 15s 劣势 + 仍有残值才割），以 `taker_unwind` 在模拟中真实卖出；
+- CLOB V2 真实性：固定美元预算 FAK（更便宜的成交会买到 >5 股）、按扣股口径计算净边际、可选跨洲延迟情景。
+
 ## 3. 目录结构
 
 ```text
 pm-quant/
-├── config.py                 # 全局唯一参数与版本真理源（v3.6）
+├── config.py                 # 全局唯一参数与版本真理源（v3.7）
 ├── main.py                   # 统一命令行入口
 ├── requirements.txt          # Python 依赖（requests, websockets）
 ├── core/                     # 纯策略与风控内核
@@ -37,8 +47,14 @@ pm-quant/
 │   ├── execution.py          # 5 股离散化、手续费与挂单生命周期管理
 │   ├── circuit_breaker.py    # 账户级日度回撤与连亏冷却看门狗
 │   └── regime.py             # 市场形态归因分类（仅统计与展示，不拦截开仓）
+├── strategy/                 # v3.7: 从 pm-live 移植的纯策略核（零 IO / 零实盘依赖）
+│   ├── config.py             # StrategyConfig（与 pm-live 生产默认一致）+ 代码级 4¢ 硬顶
+│   ├── types.py              # 强类型策略数据结构（SpotSnapshot / WindowContext / Signal）
+│   ├── estimator.py          # Student-t(5) 亚式 TWAP 定价与双周期波动率
+│   ├── fees.py               # CLOB V2 扣股手续费与净边际计算
+│   └── policy.py             # 分档 FAK 缓冲 / 反向买 / 防毒门控 / 自动止盈止损
 ├── sim/                      # 拟真撮合、历史回放、压力测试与科学体检
-│   ├── matcher.py            # 动态 RTT 延迟 + FIFO 排队消耗 + 逐档 VWAP 撮合器
+│   ├── matcher.py            # 动态 RTT 延迟 + FIFO 排队 + 逐档 VWAP + CLOB V2 预算 FAK 撮合
 │   ├── replay.py             # 事件驱动历史回放器（含 Walk-Forward 按日分片与多延迟对比）
 │   ├── audit.py              # 账本科学体检引擎（t统计量 / Brier Score / 校准度 / 结构拆解）
 │   └── stress.py             # 合成行情压力测试套件
@@ -47,6 +63,7 @@ pm-quant/
 │   ├── trade_stream.py       # Polymarket RTDS 逐笔成交流 WebSocket
 │   ├── market_feed.py        # 多源行情聚合、REST 兜底、时钟监测与接口协议守卫
 │   ├── runner.py             # 单窗状态机、原子账本落盘与官方结算对账
+│   ├── live_policy_adapter.py # v3.7: 模拟状态 <-> pm-live 策略上下文/决策转换
 │   ├── pipeline.py           # 5 分钟全自动轮转守护驱动
 │   ├── retention.py          # 过期原始行情/回放定期清理与磁盘水位保护
 │   ├── alerts.py             # 轻量非阻塞手机告警（Telegram / Bark / Webhook）
@@ -89,6 +106,27 @@ python main.py stress
 
 # 现货源当前默认 Coinbase (BTC/USD) 实测验证；可用环境变量切换 (binance / coinbase / okx / kraken / auto)
 PM_SPOT_WS_PROVIDER=binance python main.py run
+```
+
+### v3.7 策略实验开关（独立服务器跑分用）
+
+默认即为 pm-live 生产口径；账本写入 `data/2_ledgers/v3.7/`，与 v3.6 完全隔离。
+
+| 环境变量 | 默认 | 含义 |
+| --- | --- | --- |
+| `PM_USE_LIVE_STRATEGY` | `1` | `0` = 回退到 v3.6 原 `core/policy.py`（A/B 对照） |
+| `PM_LIVE_INVERT` | `1` | pm-live 线上默认"反向买"：原看涨信号改买 Down；`0` = 正向 |
+| `PM_LIVE_AUTO_EXIT` | `1` | 盘中自动止盈/有耐心止损（模拟里以 `taker_unwind` 卖出实现） |
+| `PM_LIVE_TAKER_FEE_RATE` | `0.05` | pm-live CLOB V2 生产费率（账本仍按 0.07 保守现金扣费） |
+| `PM_SIM_FAK_BUDGET` | `1` | `1` = 按 FAK 美元预算撮合（成交更便宜会买到 >5 股）；`0` = 旧股数撮合 |
+| `PM_SIM_LATENCY` | `rtt` | `cross_continent` = 复现 pm-live 实测跨洲延迟（中位 1.225s / p90 3.57s / max 5.81s） |
+| `PM_LIVE_SIGNAL_PERSIST_S` | `0` | 错价持续确认秒数，生产为 0；可设 0.7 过滤瞬时脉冲 |
+
+示例（单独服务器跑："pm-live 策略 + 跨洲延迟"压力场景）：
+
+```bash
+PM_LIVE_INVERT=1 PM_LIVE_AUTO_EXIT=1 PM_SIM_FAK_BUDGET=1 PM_SIM_LATENCY=cross_continent \
+  python main.py run
 ```
 
 ## 5. Linux 服务器生产部署

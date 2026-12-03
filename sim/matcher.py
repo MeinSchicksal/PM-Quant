@@ -310,6 +310,42 @@ class QueueMatcher:
             levels = [(px, sz) for px, sz in (book.bids or []) if px >= limit_price - 1e-6]
         return self.walk_levels(levels, size)
 
+    @staticmethod
+    def taker_budget_ioc_fill(
+        book: OrderBook,
+        size: float,
+        limit_price: float,
+        is_buy: bool = True,
+    ) -> Tuple[float, float]:
+        """CLOB V2 FAK semantics: a fixed dollar notional sweeps the ask ladder.
+
+        pm-live sends `MarketOrderArgs(amount = round(size * limit_price, 2))`,
+        so a fill cheaper than the limit buys MORE shares than requested (observed
+        live: 5-share budget filled 6.625 shares at a 12c better VWAP). Sells keep
+        the share-denominated path; only BUY uses the notional budget.
+        """
+        if not is_buy or size <= 0.0 or limit_price <= 0.0:
+            return 0.0, 0.0
+        budget = round(float(size) * float(limit_price), 2)
+        remaining = budget
+        shares = 0.0
+        notional = 0.0
+        for px, sz in (book.asks or []):
+            if remaining <= 1e-9:
+                break
+            fpx, fsz = float(px), float(sz)
+            if fpx <= 0.0 or fsz <= 0.0 or fpx > float(limit_price) + 1e-6:
+                continue
+            take = min(remaining / fpx, fsz)
+            if take <= 1e-9:
+                continue
+            shares += take
+            notional += take * fpx
+            remaining -= take * fpx
+        if shares <= 1e-9:
+            return 0.0, 0.0
+        return shares, notional / shares
+
     def match_order(
         self,
         order: Order,
