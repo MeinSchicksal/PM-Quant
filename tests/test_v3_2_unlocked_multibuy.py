@@ -348,7 +348,8 @@ class TestV32UnlockedMultibuy(unittest.TestCase):
                     delayed_book_fetcher=lambda _s: fut, async_taker_delay=True,
                 )
             self.assertEqual(len(runner.pending_takers), 0)
-            self.assertAlmostEqual(runner.pos_up.shares, 5.0)
+            # v3.7 CLOB V2: 5 gross shares at $0.53, fee-in-shares -> ~4.8825 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.8825, places=4)
 
     def test_resume_from_live_dedups_partial_flip_order_and_guards_stale_or_cross_ccy_basis(self):
         import json, time

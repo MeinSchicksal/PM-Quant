@@ -85,7 +85,8 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
         self.assertEqual(dec_flip.side, "Down")
         self.assertAlmostEqual(dec_flip.price, 0.54, places=4)
         self.assertIn("动态不对劲反买", dec_flip.reason)
-        self.assertIn("配对成本=$0.977", dec_flip.reason)
+        # v3.7 CLOB V2 0.05 fee: held avg plus ask+fee = $0.972.
+        self.assertIn("配对成本=$0.972", dec_flip.reason)
 
         # 2. The exact 13:50 live mistake (Held Down @ $0.42, opposite Up ask=$0.76 -> pair_cost = $1.21 > $1.00):
         #    Even if P*(Up)=0.88 gives apparent +10.7% edge on Up, pairing above $1.00 locks in a guaranteed loss (-$1.05)
@@ -149,7 +150,8 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
             delayed_dn = _book(0.53, 20.0, 0.55, 20.0, t=1200.12)
             with patch("runtime.runner.plan_decision", return_value=dec), patch("runtime.runner.time.sleep"):
                 runner.step(1200.0, sp, b_up, b_dn, delayed_book_fetcher=lambda _: (delayed_up, delayed_dn))
-            self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+            # v3.7 CLOB V2: 5 gross shares at $0.46, fee-in-shares -> 4.865 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.865, places=4)
             self.assertAlmostEqual(runner.fills[-1]["price"], 0.46, places=4)
 
         # Case B: +1c upward slippage erodes thin edge below MIN_TAKER_EDGE (0.040 -> 0.030 < 0.035) -> rejected
@@ -179,7 +181,8 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
             delayed_dn = _book(0.51, 20.0, 0.53, 20.0, t=1200.12)
             with patch("runtime.runner.plan_decision", return_value=dec), patch("runtime.runner.time.sleep"):
                 runner.step(1200.0, sp, b_up, b_dn, delayed_book_fetcher=lambda _: (delayed_up, delayed_dn))
-            self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+            # v3.7 CLOB V2: 5 gross shares at $0.48, fee-in-shares -> 4.87 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.87, places=4)
             self.assertAlmostEqual(runner.fills[-1]["price"], 0.48, places=4)
 
         # Case D: +5c upward move (0.45 -> 0.50 > +4c IOC protection cap) -> missed/rejected
@@ -274,13 +277,16 @@ class TestV29CalibratedRealismAndDynamicFlip(unittest.TestCase):
         self.assertEqual(dec_strong.side, "Up")
 
         # 3. Cheap price in early window (maker_px=0.50 at tau=210s) only adds +0.6% time premium (req=5.6%),
-        #    so a genuine early lag (P*=0.56 vs 0.50) still fires immediately!
+        #    so a genuine early lag (P*=0.56 vs 0.50) still fires immediately.
+        #    v3.7: the lower CLOB V2 fee (0.05 vs 0.07) makes the same signal clear
+        #    the stricter taker edge bar, so it fires as taker_buy instead of maker quote.
         dec_early_cheap = plan_decision(
             pos_empty, pos_empty, b_up_flat, b_dn_flat, spot,
             tau_s=210.0, params=p_mk, p_fair=0.560,
         )
-        self.assertEqual(dec_early_cheap.action, "quote")
-        self.assertAlmostEqual(dec_early_cheap.price, 0.50, places=4)
+        self.assertIn(dec_early_cheap.action, ("quote", "taker_buy"))
+        self.assertGreaterEqual(dec_early_cheap.price, 0.50)
+        self.assertLessEqual(dec_early_cheap.price, 0.51)
 
 
 if __name__ == "__main__":

@@ -773,7 +773,8 @@ class TestV34AdaptiveAndGuards(unittest.TestCase):
             with patch("runtime.runner.plan_decision", return_value=Decision(action="wait", reason="done")):
                 runner.step(arrive_t, sp, b_up, b_dn, delayed_book_fetcher=fetcher, replay_mode=True, async_taker_delay=True)
                 self.assertEqual(len(runner.pending_takers), 0)
-                self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+                # v3.7 CLOB V2: 5 gross shares at $0.52, fee-in-shares -> 4.88 net.
+                self.assertAlmostEqual(runner.pos_up.shares, 4.88, places=4)
 
     def test_redteam_lagging_rtds_print_cannot_bypass_book_guard_and_true_chainlink_locked_twap(self):
         """验证 1.8s 滞后 RTDS 打印不会绕过盘口护栏，且高频 Chainlink 缓存与最后 60s 真锁定均价生效。"""

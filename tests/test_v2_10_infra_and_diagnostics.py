@@ -149,7 +149,14 @@ class TestV210InfraAndDiagnostics(unittest.TestCase):
             live = json.loads(runner.live_file.read_text(encoding="utf-8"))
             import config
             from core.execution import taker_fee_per_share
-            exp_reserved = 5.0 * (0.54 + taker_fee_per_share(0.54, config.PARAMS["TAKER_FEE_RATE"]))
+            # v3.7 CLOB V2: BUY cash reserve is gross notional only; fee is in shares.
+            fee_in_shares = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False))
+            exp_reserved = 5.0 * (
+                0.54 + (
+                    0.0 if fee_in_shares
+                    else taker_fee_per_share(0.54, config.PARAMS["TAKER_FEE_RATE"])
+                )
+            )
             self.assertAlmostEqual(live["equity"], 100.0, places=2)
             self.assertAlmostEqual(live["reserved_orders_cost"], exp_reserved, places=2)
             self.assertAlmostEqual(live["available_capital"], 100.0 - exp_reserved, places=2)
@@ -171,7 +178,8 @@ class TestV210InfraAndDiagnostics(unittest.TestCase):
                     async_taker_delay=True,
                 )
             self.assertEqual(len(runner.pending_takers), 0)
-            self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+            # v3.7 CLOB V2: 5 gross shares at $0.53, fee-in-shares -> ~4.8825 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.8825, places=4)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

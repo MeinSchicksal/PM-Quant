@@ -87,7 +87,8 @@ class TestV210ExperimentalIntegrityAndDiagnostics(unittest.TestCase):
             crash_dn = _book(0.65, 50.0, 0.66, 50.0, t=1150.2)
             with patch("runtime.runner.plan_decision", return_value=dec), patch("runtime.runner.time.sleep"):
                 runner.step(1150.0, sp, b_up, b_dn, delayed_book_fetcher=lambda _: (crash_up, crash_dn))
-            self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4)
+            # v3.7 CLOB V2: 5 gross shares at $0.35, fee-in-shares -> ~4.8374 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.8374, places=4)
             self.assertAlmostEqual(runner.fills[-1]["price"], 0.35, places=4)
 
     def test_brier_score_benchmark_and_reconcile_update(self):

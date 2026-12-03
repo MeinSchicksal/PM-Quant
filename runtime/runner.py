@@ -995,13 +995,22 @@ class PaperRunner:
         if filled > 1e-6 and reject_reason is None:
             px = round(vwap, 6)
             fee = round(filled * taker_fee_per_share(px, config.PARAMS["TAKER_FEE_RATE"]), 4)
+            # v3.7 CLOB V2 realism: a BUY pays gross_shares * price in cash and the
+            # taker fee is deducted from the shares RECEIVED (fee_usd / price).
+            # SELL fees stay cash-deducted from proceeds in both accounting modes.
+            fee_in_shares = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False)) and is_buy
+            net_shares = (
+                max(0.0, filled - min(filled, fee / max(px, 1e-6)))
+                if fee_in_shares else filled
+            )
+            cash_add = filled * px + (0.0 if fee_in_shares else fee)
             if is_buy:
                 if action.side == "Down":
-                    self.pos_down.shares += filled
-                    self.pos_down.cash += (filled * px + fee)
+                    self.pos_down.shares += net_shares
+                    self.pos_down.cash += cash_add
                 else:
-                    self.pos_up.shares += filled
-                    self.pos_up.cash += (filled * px + fee)
+                    self.pos_up.shares += net_shares
+                    self.pos_up.cash += cash_add
                 paired = min(self.pos_up.shares, self.pos_down.shares)
                 if paired > 1e-6:
                     pair_cost = self.pos_up.avg_price + self.pos_down.avg_price
@@ -1695,10 +1704,17 @@ class PaperRunner:
             for o in self.pending_cancels
             if getattr(o, "is_buy", True)
         )
-        fee_rate_lock = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
+        fee_rate_lock = float(config.PARAMS.get("TAKER_FEE_RATE", 0.05))
+        fee_in_shares_lock = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False))
         pending_taker_locked = sum(
             max(0.0, float(pt["want"]))
-            * (float(pt["ioc_limit_px"]) + taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_lock))
+            * (
+                float(pt["ioc_limit_px"])
+                + (
+                    0.0 if fee_in_shares_lock
+                    else taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_lock)
+                )
+            )
             for pt in getattr(self, "pending_takers", [])
             if pt.get("is_buy", True)
         )
@@ -1926,7 +1942,14 @@ class PaperRunner:
             target_book = book_down if action.side == "Down" else book_up
             reject_reason = None
             fill_ts = now
-            fee_r = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
+            fee_r = float(config.PARAMS.get("TAKER_FEE_RATE", 0.05))
+            fee_in_shares = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False))
+            # fee-in-shares BUY already netted the fee into the effective share
+            # count, so the limit-price guard must not charge it against cash twice.
+            fee_add = (
+                (lambda px: 0.0) if fee_in_shares
+                else (lambda px: taker_fee_per_share(px, fee_r))
+            )
             ioc_slip = max(0.0, float(config.PARAMS.get("TAKER_IOC_SLIPPAGE_TICKS", 0.04)))
 
             # Compute exact pre-submission IOC limit price BEFORE wire transit.
@@ -1954,7 +1977,7 @@ class PaperRunner:
                     c_lo = max(1, int(round(sig_px * 100)) - 2)
                     for c in range(c_hi, c_lo - 1, -1):
                         p = c / 100.0
-                        if held_basis + p + taker_fee_per_share(p, fee_r) <= max_pair_cap + 1e-6:
+                        if held_basis + p + fee_add(p) <= max_pair_cap + 1e-6:
                             best_lim = p
                             break
                     return best_lim if best_lim > 0 else round(sig_px, 2)
@@ -1979,14 +2002,14 @@ class PaperRunner:
 
                 if action.utility is None:
                     return raw_cap
-                sig_cost = sig_px + taker_fee_per_share(sig_px, fee_r)
+                sig_cost = sig_px + fee_add(sig_px)
                 p_est = sig_cost + float(action.utility)
                 best_lim = 0.0
                 c_hi = int(round(raw_cap * 100))
                 c_lo = max(1, int(round(sig_px * 100)))
                 for c in range(c_hi, c_lo - 1, -1):
                     p = c / 100.0
-                    f_p = taker_fee_per_share(p, fee_r)
+                    f_p = fee_add(p)
                     if is_flip_order and (held_basis_flip + p + f_p > max_flip_pair + 1e-6):
                         continue
                     req_p = (
@@ -2685,13 +2708,20 @@ class PaperRunner:
         unwind_pnl_live = float(getattr(self, "realized_unwind_pnl", 0.0) or 0.0)
         net_pos_cash = self.pos_up.cash + self.pos_down.cash - unwind_pnl_live
         pos_committed = max(0.0, net_pos_cash)
-        fee_rate_live = float(config.PARAMS.get("TAKER_FEE_RATE", 0.07))
+        fee_rate_live = float(config.PARAMS.get("TAKER_FEE_RATE", 0.05))
+        fee_in_shares_live = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False))
         reserved_orders = (
             sum(max(0.0, o.remaining) * o.price for o in self.working_orders if getattr(o, "is_buy", True))
             + sum(max(0.0, o.remaining) * o.price for o in self.pending_cancels if getattr(o, "is_buy", True))
             + sum(
                 max(0.0, float(pt["want"]))
-                * (float(pt["ioc_limit_px"]) + taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_live))
+                * (
+                    float(pt["ioc_limit_px"])
+                    + (
+                        0.0 if fee_in_shares_live
+                        else taker_fee_per_share(float(pt["ioc_limit_px"]), fee_rate_live)
+                    )
+                )
                 for pt in getattr(self, "pending_takers", [])
                 if pt.get("is_buy", True)
             )

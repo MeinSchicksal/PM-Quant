@@ -114,14 +114,20 @@ PM_SPOT_WS_PROVIDER=binance python main.py run
 
 默认即为正买口径（pm-live 策略核已移除反向买）；账本写入 `data/2_ledgers/v3.7/`，与 v3.6 完全隔离。
 
+**成本口径（v3.7 统一）**：账本与策略共用 CLOB V2 口径——`rate=0.05`，BUY 现金只付毛股金额、手续费从到手股数里扣（`fee_shares = fee_usd / price`），SELL 从美元回款里扣费。旧的 0.07 现金扣费 + 毛股入账口径已移除，因为它系统性低估 PnL 并扭曲自动止盈/止损的价格基准。A/B 对照（`PM_USE_LIVE_STRATEGY=0`）只比较决策规则，成本口径保持一致。
+
+**定价口径**：生产路径的 `p_fair` 始终来自 `core/estimator.py`（v3.6 校准的 Student-t 模型），`strategy/estimator.py` 随策略包一并移植但未接入决策链。因此这是「pm-live 决策规则 + v3.6 定价核」的组合，不是 pm-live 的完整复刻；A/B 对比时需把这层差异考虑进去。`perp_velocity_bps` 同理：pm-quant 没有永续行情源，适配层传 `None`（pm-live 视为 0），永续先导防毒信号不生效。
+
 | 环境变量 | 默认 | 含义 |
 | --- | --- | --- |
 | `PM_USE_LIVE_STRATEGY` | `1` | `0` = 回退到 v3.6 原 `core/policy.py`（A/B 对照） |
 | `PM_LIVE_AUTO_EXIT` | `1` | 盘中自动止盈/有耐心止损（模拟里以 `taker_unwind` 卖出实现） |
-| `PM_LIVE_TAKER_FEE_RATE` | `0.05` | pm-live CLOB V2 生产费率（账本仍按 0.07 保守现金扣费） |
+| `PM_LIVE_TAKER_FEE_RATE` | `0.05` | CLOB V2 费率；必须与账本 `TAKER_FEE_RATE` 一致，否则启动校验拒绝 |
 | `PM_SIM_FAK_BUDGET` | `1` | `1` = 按 FAK 美元预算撮合（成交更便宜会买到 >5 股）；`0` = 旧股数撮合 |
 | `PM_SIM_LATENCY` | `rtt` | `cross_continent` = 复现 pm-live 实测跨洲延迟（中位 1.225s / p90 3.57s / max 5.81s） |
-| `PM_LIVE_SIGNAL_PERSIST_S` | `0` | 错价持续确认秒数，生产为 0；可设 0.7 过滤瞬时脉冲 |
+| `PM_LIVE_SIGNAL_PERSIST_S` | `0.7` | pm-live 生产 Anti-Pulse 确认秒数；`0` = 关闭，信号需连续稳定才发单 |
+
+策略侧 `entry_max_price` 已从 pm-live 默认 `0.74` 收回 v3.6 校准值 `0.66`（11/29 实盘 >$0.65 首仓胜率 33% 净亏）；`LIVE_STRATEGY` 中的费率与价格上限均受 `config.validate_params()` 约束，不允许 override 突破校准边界。
 
 示例（单独服务器跑："pm-live 策略 + 跨洲延迟"压力场景）：
 

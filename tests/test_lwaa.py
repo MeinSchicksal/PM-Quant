@@ -119,7 +119,8 @@ class TestV24EntryAndLifecycle(unittest.TestCase):
             spot_mid = SpotState(timestamp=1200.0, price=75200.0, open_price=75000.0, realized_vol_bps=14.0, binance_open_price=75000.0)
             runner.step(1200.0, spot_mid, book_up_mid, book_dn_mid, replay_mode=True)
             self.assertEqual(len(runner.fills), 1)
-            self.assertEqual(runner.pos_up.shares, 5.0)
+            # v3.7 CLOB V2: 5 gross shares bought @ $0.60, fee deducted from shares -> 4.9 net.
+            self.assertAlmostEqual(runner.pos_up.shares, 4.9, places=4)
 
             runner.close_window(close_px=75150.0, official_winner="Up")
             self.assertGreater(runner.total_pnl, 1.5)

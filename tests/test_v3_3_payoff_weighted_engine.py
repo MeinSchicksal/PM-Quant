@@ -155,8 +155,8 @@ class TestV33PayoffWeightedEngine(unittest.TestCase):
         )
         self.assertEqual(d_flip.action, "taker_buy")
         self.assertEqual(d_flip.side, "Down")
-        # fee(0.55)=0.017325 -> unit_profit=0.432675 -> ceil(2.60/0.432675) = 7 shares!
-        self.assertEqual(d_flip.size, 7.0)
+        # v3.7 CLOB V2 fee(0.55)=0.012375 -> unit_profit=0.437625 -> ceil(2.60/0.437625) = 6 shares.
+        self.assertEqual(d_flip.size, 6.0)
         self.assertEqual(d_flip.intent, "reversal_flip")
         self.assertIn("终局动态不对劲反买", d_flip.reason)
 

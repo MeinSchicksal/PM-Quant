@@ -346,7 +346,7 @@ def _plan_inventory_management(
     circuit_breaker_active: bool = False,
 ) -> Decision:
     """Manage open directional inventory: optional locks/salvage (disabled by default), leading-side multi-buy add, or confirmed-reversal flip."""
-    fee_rate = float(params.get("TAKER_FEE_RATE", 0.07))
+    fee_rate = float(params.get("TAKER_FEE_RATE", 0.05))
     lot_size = float(params.get("LOT_SIZE", 5.0))
     min_order_sh = max(lot_size, float(params.get("MIN_ORDER_SHARES", 5.0)))
     available_cap = float(params.get("AVAILABLE_CAPITAL", 100.0))
@@ -1006,7 +1006,7 @@ def plan_decision(
         )
 
     # 8. Clean Taker-First Net-Edge & Calm Maker Fallback Evaluation
-    fee_rate = float(params.get("TAKER_FEE_RATE", 0.07))
+    fee_rate = float(params.get("TAKER_FEE_RATE", 0.05))
     min_prob = float(params.get("ENTRY_MIN_PROB", 0.53))
     min_maker_edge = float(params.get("MIN_MAKER_EDGE", 0.055))
     min_taker_edge = float(params.get("MIN_TAKER_EDGE", 0.035))

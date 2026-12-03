@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 import config
-from core.types import OrderBook, Position, SpotState
+from core.types import Decision, OrderBook, Position, SpotState
 from runtime.live_policy_adapter import LivePolicyAdapter
 from strategy.config import StrategyConfig, build_strategy_config
 from strategy.policy import compute_fak_limit_price, resolve_fak_slippage_ticks
@@ -38,6 +38,42 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
         self.assertAlmostEqual(cfg.taker_fee_rate, 0.05)
         self.assertTrue(cfg.buy_fee_in_shares)
         self.assertAlmostEqual(cfg.taker_ioc_slippage_ticks, 0.02)
+
+    def test_cost_basis_and_calibrated_caps_are_single_source_of_truth(self):
+        p = config.PARAMS
+        self.assertAlmostEqual(p["TAKER_FEE_RATE"], 0.05)
+        self.assertTrue(p["TAKER_FEE_IN_SHARES"])
+        live = p["LIVE_STRATEGY"]
+        self.assertAlmostEqual(live["taker_fee_rate"], p["TAKER_FEE_RATE"])
+        self.assertTrue(live["buy_fee_in_shares"])
+        self.assertAlmostEqual(live["entry_max_price"], p["ENTRY_MAX_PRICE"])
+        self.assertAlmostEqual(live["signal_persist_s"], 0.70)
+        config.validate_params()  # shipped defaults must be valid
+        bad_fee = dict(p, LIVE_STRATEGY=dict(live, taker_fee_rate=0.07))
+        with self.assertRaises(ValueError):
+            config.validate_params(bad_fee)
+        # The debunked >$0.66 first-entry zone must not be re-openable by override.
+        bad_price = dict(p, LIVE_STRATEGY=dict(live, entry_max_price=0.74))
+        with self.assertRaises(ValueError):
+            config.validate_params(bad_price)
+
+    def test_ledger_deducts_buy_fee_from_shares_not_cash(self):
+        import tempfile
+        from core.execution import taker_fee_per_share
+        from runtime.runner import PaperRunner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = PaperRunner(ledger_dir=tmp)
+            runner.start_window("v37-fee-basis", 1800000000.0, 1800000300.0, 65000.0)
+            action = Decision(action="taker_buy", side="Up", price=0.50, size=5.0, reason="fee basis test")
+            runner._apply_taker_outcome(
+                fill_ts=1800000100.0, now=1800000100.0, action=action,
+                want=5.0, is_buy=True, filled=5.0, vwap=0.50, reject_reason=None,
+            )
+            fee = 5.0 * taker_fee_per_share(0.50, config.PARAMS["TAKER_FEE_RATE"])
+            self.assertAlmostEqual(runner.pos_up.cash, 2.50, places=4)  # gross notional only
+            self.assertAlmostEqual(runner.pos_up.shares, 5.0 - fee / 0.50, places=4)
+            self.assertLess(runner.pos_up.shares, 5.0)
 
     def test_inverted_buy_path_does_not_exist(self):
         # v3.7 is forward-buy only: no flag in config, no field in the strategy core.
@@ -79,11 +115,16 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
         params = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0,
                       MAX_WINDOW_LOSS_USD=100.0, FLIPS_USED=0, SECONDS_SINCE_LAST_ENTRY=9999.0,
                       BASIS_READY=True, REQUIRE_STRIKE_AND_BASIS=False)
-        decision = adapter.decide(
+        call = lambda now: adapter.decide(
             Position(), Position(), up, dn, _spot(), tau_s=200.0,
-            now=1800000100.0, params=params, cb_active=False, cb_reason="",
+            now=now, params=params, cb_active=False, cb_reason="",
             p_fair=0.61, entries_count=0,
         )
+        decision = call(1800000100.0)
+        # v3.7 anti-pulse: 0.70s confirmation must elapse before firing.
+        if decision.action == "wait":
+            self.assertIn("确认", decision.reason)
+            decision = call(1800000101.0)
         # Forward-only: P*(Up)=0.61 vs Up ask=$0.40 must buy Up, never the inverted Down.
         self.assertEqual(decision.action, "taker_buy")
         self.assertEqual(decision.side, "Up")

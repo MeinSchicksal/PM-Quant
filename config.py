@@ -57,7 +57,13 @@ PARAMS = {
     "LATENCY_MIN_S": 0.15,
     "LATENCY_MAX_S": 2.50,
     "LATENCY_JITTER_PCT": 0.15,
-    "TAKER_FEE_RATE": 0.07,           # Conservative crypto taker fee coefficient: rate * p * (1-p); makers pay zero
+    # v3.7: align the ledger with the real CLOB V2 / pm-live accounting:
+    #   BUY  -> pay gross_shares * price in cash, deduct the fee from the RECEIVED shares
+    #   SELL -> deduct the fee from USD proceeds
+    # The old v3.6 ledger used 0.07 cash-deducted fees and gross shares; that made
+    # PnL systematically pessimistic and distorted the ported TP/SL price basis.
+    "TAKER_FEE_RATE": 0.05,           # CLOB V2 5m crypto taker rate: rate * p * (1-p); makers pay zero
+    "TAKER_FEE_IN_SHARES": True,      # True = CLOB V2 fee-in-shares on BUY; False = legacy v3.6 cash-deducted fee
     "TAKER_IOC_SLIPPAGE_TICKS": 0.04, # v3.6: 放宽至 +$0.04 滑点上限（仍由 _compute_ioc_buy_limit 逐 tick 硬锁正净边际与价格上限，抓回厚边际顺风飞单）
     "TAKER_REJECT_COOLDOWN_S": 0.15,  # v3.6: Taker IOC 拒单重估冷却由 0.50s 缩短至 0.15s，防快行情干等半秒错失二次入场
     "QUEUE_CANCEL_CONSERVATIVE_MULT": 1.03,  # Conservative 3% buffer on physical L2 depth cap (never looser than reality)
@@ -234,8 +240,11 @@ PARAMS = {
         "taker_slippage_headroom_l2": 0.10,
         "taker_slippage_ticks_l2": 0.04,
         "taker_reject_cooldown_s": 0.80,
-        "signal_persist_s": _env_float("PM_LIVE_SIGNAL_PERSIST_S", 0.0),
-        "entry_max_price": 0.74,
+        # pm-live production build_config uses 0.70s anti-pulse confirmation.
+        "signal_persist_s": _env_float("PM_LIVE_SIGNAL_PERSIST_S", 0.70),
+        # v3.6 calibration: >$0.65 first entries had 33% win rate / net loss on
+        # 11/29 live data. The pm-live default 0.74 re-opened that losing zone.
+        "entry_max_price": 0.66,
         "pyramid_max_price": 0.65,
         "max_taker_spread": 0.04,
         "pyramid_max_spread": 0.04,
@@ -355,6 +364,27 @@ def validate_params(params=None):
     tp_bid = float(p.get("TAKE_PROFIT_MIN_BID", 0.94))
     if not (0.50 <= tp_bid <= 0.99):
         errors.append(f"TAKE_PROFIT_MIN_BID={tp_bid} must lie in [0.50, 0.99]")
+    # v3.7: the pm-live strategy overrides must agree with the simulator's
+    # single source of truth. Divergent fee/price caps make PnL measured on a
+    # cost basis different from the one the strategy optimised against.
+    live = p.get("LIVE_STRATEGY") or {}
+    if isinstance(live, dict) and live:
+        if abs(float(live.get("taker_fee_rate", p["TAKER_FEE_RATE"])) - float(p["TAKER_FEE_RATE"])) > 1e-9:
+            errors.append("LIVE_STRATEGY.taker_fee_rate must equal TAKER_FEE_RATE (one cost basis)")
+        fee_in_shares = bool(p.get("TAKER_FEE_IN_SHARES", False))
+        if bool(live.get("buy_fee_in_shares", fee_in_shares)) != fee_in_shares:
+            errors.append("LIVE_STRATEGY.buy_fee_in_shares must equal TAKER_FEE_IN_SHARES")
+        for key, limit_key in (
+            ("entry_max_price", "ENTRY_MAX_PRICE"),
+            ("pyramid_max_price", "PYRAMID_MAX_PRICE"),
+            ("flip_max_price", "FLIP_MAX_PRICE"),
+        ):
+            limit = float(p.get(limit_key, 1.0))
+            if float(live.get(key, limit)) > limit + 1e-9:
+                errors.append(f"LIVE_STRATEGY.{key}={live[key]} exceeds calibrated {limit_key}={limit}")
+        persist_s = float(live.get("signal_persist_s", 0.0))
+        if not (0.0 <= persist_s <= 5.0):
+            errors.append(f"LIVE_STRATEGY.signal_persist_s={persist_s} must lie in [0, 5]")
     if errors:
         raise ValueError("Inconsistent risk parameters: " + "; ".join(errors))
     return True

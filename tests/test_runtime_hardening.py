@@ -336,7 +336,8 @@ class TestTakerKnifeDropProtection(unittest.TestCase):
                 delayed_book_fetcher=lambda _side: (crashed_up, crashed_dn),
                 replay_mode=True,
             )
-        self.assertAlmostEqual(runner.pos_up.shares, 5.0, places=4, msg="Real CLOB fills IOC buy limit into crash at $0.10")
+        # v3.7 CLOB V2: 5 gross shares fill at $0.10, fee taken out of shares -> 4.775 net.
+        self.assertAlmostEqual(runner.pos_up.shares, 4.775, places=4, msg="Real CLOB fills IOC buy limit into crash at $0.10; fee-in-shares applies")
         self.assertAlmostEqual(runner.fills[-1]["price"], 0.10, places=4)
 
 

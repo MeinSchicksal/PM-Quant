@@ -48,8 +48,8 @@ class TestMathematicalInvariants(unittest.TestCase):
         import config
         rate = config.PARAMS["TAKER_FEE_RATE"]
 
-        # Peak at 50/50: 0.07 * 0.5 * 0.5 = 0.0175 per share
-        self.assertAlmostEqual(taker_fee_per_share(0.50, rate), 0.0175, places=10)
+        # Peak at 50/50: rate * 0.5 * 0.5 per share (v3.7 CLOB V2 rate = 0.05)
+        self.assertAlmostEqual(taker_fee_per_share(0.50, rate), rate * 0.25, places=10)
         # Symmetric around 0.5, vanishing at certain outcomes
         self.assertAlmostEqual(taker_fee_per_share(0.63, rate), taker_fee_per_share(0.37, rate), places=10)
         self.assertEqual(taker_fee_per_share(0.0, rate), 0.0)
@@ -71,8 +71,18 @@ class TestMathematicalInvariants(unittest.TestCase):
             }):
                 runner.step(1260.0, spot, book_up, book_down, poly_spot=74700.0)
             expected_fee = round(10.0 * rate * 0.60 * 0.40, 4)
-            self.assertEqual(runner.pos_down.shares, 10.0)
-            self.assertAlmostEqual(runner.pos_down.cash, 10.0 * 0.60 + expected_fee, places=4)
+            fee_in_shares = bool(config.PARAMS.get("TAKER_FEE_IN_SHARES", False))
+            # v3.7 CLOB V2: fee comes out of received shares, not out of cash.
+            self.assertAlmostEqual(
+                runner.pos_down.shares,
+                10.0 - (expected_fee / 0.60 if fee_in_shares else 0.0),
+                places=4,
+            )
+            self.assertAlmostEqual(
+                runner.pos_down.cash,
+                10.0 * 0.60 + (0.0 if fee_in_shares else expected_fee),
+                places=4,
+            )
 
     def test_max_lots_boundary(self):
         """Invariant 4: Once position reaches MAX_LOTS, policy must output WAIT."""

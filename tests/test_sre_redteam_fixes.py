@@ -1049,7 +1049,8 @@ class TestAudit2026ScientificIntegrityFixes(unittest.TestCase):
                     delayed_book_fetcher=lambda _s: (up_extreme, dn_extreme),
                     replay_mode=True,
                 )
-            self.assertAlmostEqual(runner.pos_down.shares, 5.0, places=4, msg="Extreme one-sided black-swan hedge must not be falsely rejected")
+            # v3.7 CLOB V2: 5 gross shares at $0.04, fee-in-shares -> 4.76 net.
+            self.assertAlmostEqual(runner.pos_down.shares, 4.76, places=4, msg="Extreme one-sided black-swan hedge must not be falsely rejected; fee-in-shares applies")
 
             # 同理，尾盘防守回收（卖自己侧 bid=0.10，对侧空盘）也必须放行
             runner2 = PaperRunner(ledger_dir=tmp)
