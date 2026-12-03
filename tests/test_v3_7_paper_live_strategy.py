@@ -34,7 +34,7 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
 
     def test_pm_live_production_defaults_are_loaded(self):
         cfg = build_strategy_config(config.PARAMS["LIVE_STRATEGY"])
-        self.assertTrue(cfg.auto_exit_enabled)
+        self.assertFalse(hasattr(cfg, "auto_exit_enabled"), "auto TP/SL must be absent")
         self.assertAlmostEqual(cfg.taker_fee_rate, 0.05)
         self.assertTrue(cfg.buy_fee_in_shares)
         self.assertAlmostEqual(cfg.taker_ioc_slippage_ticks, 0.02)
@@ -131,38 +131,6 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
         self.assertIsNotNone(decision.limit_price)
         self.assertGreaterEqual(decision.size, 5.0)
 
-    def test_adapter_auto_take_profit_emits_unwind(self):
-        adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])
-        now = 1800000100.0
-        up = _book(best_bid=0.55, best_ask=0.57, size=40.0)
-        dn = _book(best_bid=0.42, best_ask=0.44, size=40.0)
-        held = Position(shares=5.0, cash=2.0)  # avg 0.40, bid 0.55 => +$0.15/share
-        spot = _spot()
-        spot.velocity_bps = -10.0  # adverse spot velocity triggers the "lock profit" branch
-        args = (held, Position(), up, dn, spot, 100.0, now, 0.20, config.PARAMS)
-        self.assertIsNone(adapter.auto_exit(*args))  # warm-up frame: hold age 0
-        dec = adapter.auto_exit(*(args[:6] + (now + 10.0,) + args[7:]))
-        self.assertIsNotNone(dec)
-        self.assertEqual(dec.action, "taker_unwind")
-        self.assertEqual(dec.side, "Up")
-        self.assertIn("auto_take_profit", dec.intent)
-
-    def test_window_lock_blocks_reentry_after_auto_exit_fill(self):
-        """pm-live parity: once auto TP/SL fills, no re-entry until next window."""
-        adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])
-        up = _book(best_bid=0.38, best_ask=0.40, size=40.0)
-        dn = _book(best_bid=0.58, best_ask=0.60, size=40.0)
-        params = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0,
-                      MAX_WINDOW_LOSS_USD=100.0, REQUIRE_STRIKE_AND_BASIS=False,
-                      WINDOW_UNWOUND=True)
-        dec = adapter.decide(
-            Position(), Position(), up, dn, _spot(), tau_s=150.0,
-            now=1800000200.0, params=params, cb_active=False, cb_reason="",
-            p_fair=0.61, entries_count=1,
-        )
-        self.assertEqual(dec.action, "wait")
-        self.assertIn("自动止盈/止损锁定", dec.reason)
-
     def test_prob_tracker_feeds_pyramid_pullback_guard(self):
         """The 5-point smoothed peak/30s change must actually reach the strategy."""
         adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])
@@ -205,7 +173,7 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
             self.assertGreaterEqual(buy_idx, 1, "signal must be held >= 1s before firing")
 
     def test_unwind_bypasses_min_order_size(self):
-        """CLOB V2 fee-in-shares can leave <5 shares; auto exit must still clear."""
+        """CLOB V2 fee-in-shares can leave <5 shares; terminal flip must still clear."""
         from runtime.runner import PaperRunner
 
         self.assertFalse(PaperRunner._use_budget_fill(PaperRunner, is_buy=False))

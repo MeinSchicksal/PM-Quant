@@ -108,25 +108,8 @@ class StrategyConfig:
     basis_anomaly_max_usd: float = 80.0
     basis_anomaly_recover_usd: float = 50.0
 
-    # 8. Auto take-profit / patient stop-loss (FAK SELL, paper only)
-    auto_exit_enabled: bool = False
-    auto_tp_min_hold_s: float = 8.0
-    auto_tp_min_profit_usd: float = 0.15
-    auto_tp_min_profit_pct: float = 0.35
-    auto_tp_trail_drawdown: float = 0.07
-    auto_tp_adverse_vel_bps: float = 6.0
-    auto_tp_near_line_tau_s: float = 75.0
-    auto_tp_near_line_min_bid: float = 0.75
-    auto_tp_near_line_max_gap_usd: float = 15.0
-    auto_sl_min_hold_s: float = 50.0
-    auto_sl_max_tau_s: float = 130.0
-    auto_sl_max_prob: float = 0.25
-    auto_sl_min_loss_usd: float = 0.15
-    auto_sl_persist_s: float = 15.0
-    auto_sl_min_bid: float = 0.12
-    auto_sl_max_bid: float = 0.28
-    auto_exit_floor_slip_ticks: float = 0.03
-    auto_exit_max_attempts: int = 2
+    # 8. Lifecycle guards (auto TP/SL removed in v3.7: no intraday sell-back)
+    # 主动止盈止损字段已整体删除；仅保留 v3.6 既有终局保本 Flip 的卖出路径。
     basis_anomaly_recover_s: float = 5.0
     max_plausible_edge: float = 0.24
     max_plausible_edge_persist_s: float = 3.0

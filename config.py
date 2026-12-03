@@ -245,28 +245,17 @@ PARAMS = {
         # v3.6 calibration: >$0.65 first entries had 33% win rate / net loss on
         # 11/29 live data. The pm-live default 0.74 re-opened that losing zone.
         "entry_max_price": 0.66,
-        "pyramid_max_price": 0.65,
-        "max_taker_spread": 0.04,
+        # 全量逐笔(v3.5 982 + v3.6 715, 5 天) 0.65-0.66 加仓价 23 笔胜率 78.3% +$13.63
+        # 与主 PARAMS PYRAMID_MAX_PRICE=0.66 对齐，消除规则割裂；0.66-0.74 高价单在
+        # taker 首仓是强正期望(43 笔 +$50.33 t=5.49)，但 flip 反手高价单是负的，故不放宽 flip。
+        "pyramid_max_price": 0.66,
+        # 0.04 → 0.06：价差门控放宽（v3.5/v3.6 主参数 0.10），提高薄盘口参与率；
+        # 逐 tick 仍锁正净边际，不会放进负边际单。
+        "max_taker_spread": 0.06,
         "pyramid_max_spread": 0.04,
         "flip_max_spread": 0.05,
-        "auto_exit_enabled": _env_bool("PM_LIVE_AUTO_EXIT", True),
-        "auto_tp_min_hold_s": 8.0,
-        "auto_tp_min_profit_usd": 0.15,
-        "auto_tp_min_profit_pct": 0.35,
-        "auto_tp_trail_drawdown": 0.07,
-        "auto_tp_adverse_vel_bps": 6.0,
-        "auto_tp_near_line_tau_s": 75.0,
-        "auto_tp_near_line_min_bid": 0.75,
-        "auto_tp_near_line_max_gap_usd": 15.0,
-        "auto_sl_min_hold_s": 50.0,
-        "auto_sl_max_tau_s": 130.0,
-        "auto_sl_max_prob": 0.25,
-        "auto_sl_min_loss_usd": 0.15,
-        "auto_sl_persist_s": 15.0,
-        "auto_sl_min_bid": 0.12,
-        "auto_sl_max_bid": 0.28,
-        "auto_exit_floor_slip_ticks": 0.03,
-        "auto_exit_max_attempts": 2,
+        # v3.7: 主动止盈止损 (auto TP/SL) 已整体移除——用户要求不做盘中卖出。
+        # 平仓只保留 v3.6 既有的终局保本 Flip（taker_unwind），卖出路径不变。
         # Paper realism (v3.7 only): emulate CLOB V2 fixed-notional FAK buys.
         "sim_fak_budget_pricing": _env_bool("PM_SIM_FAK_BUDGET", True),
         "sim_latency_scenario": _env_str("PM_SIM_LATENCY", "rtt"),

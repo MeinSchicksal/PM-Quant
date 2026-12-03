@@ -1,6 +1,6 @@
 # PM-Quant (`v3.7` · 纯纸面 / pm-live 策略核)
 
-面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。`v3.7` 在 `v3.6` 的拟真撮合与账本底座上，接入 `pm-live` 的**纯策略核**（分档动态 FAK 缓冲、微观结构防毒门控、盘中自动止盈/止损，仅正买），**不含任何实盘下单、核单、赎回代码**。所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果，可在独立服务器上直接观察策略表现。
+面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。`v3.7` 在 `v3.6` 的拟真撮合与账本底座上，接入 `pm-live` 的**纯策略核**（分档动态 FAK 缓冲、微观结构防毒门控，仅正买；盘中自动止盈/止损已移除），**不含任何实盘下单、核单、赎回代码**。所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果，可在独立服务器上直接观察策略表现。
 
 > 策略来源：`D:/pm-live/strategy/{types,estimator,fees,policy}.py`（纯函数、零 IO）。其 exchange / oms / risk / redeem 模块**未移植**。原 `core/policy.py` 保留作 A/B 对照，设 `PM_USE_LIVE_STRATEGY=0` 即回退。
 
@@ -29,7 +29,7 @@
 - 分档动态 FAK 缓冲：净边际高出动态门槛 5/10 个百分点时，限价缓冲由 `+2¢` 放宽到 `+3¢/+4¢`，代码级硬顶 `4¢`，逐 tick 正边际硬锁不变；
 - 仅正买：pm-live 的反向买分支已从策略核中移除，模型看涨买 Up、看跌买 Down，不提供反向买开关；
 - 微观结构防毒门控：卖一挂单量/有效深度/买盘支撑/买卖失衡比四重门槛 + 可选错价持续确认，滤掉薄盘一触即碎的毒单；
-- 盘中自动止盈（冲高回落 / 现货反向急冲 / 尾盘贴线三种苗头锁利）与有耐心的自动止损（持仓 50s 后 + 连续 15s 劣势 + 仍有残值才割），以 `taker_unwind` 在模拟中真实卖出；
+- 无盘中卖出：自动止盈/止损功能已整体移除；平仓仅保留 v3.6 既有的终局保本 Flip（`taker_unwind`）；
 - CLOB V2 真实性：固定美元预算 FAK（更便宜的成交会买到 >5 股）、按扣股口径计算净边际、可选跨洲延迟情景。
 
 ## 3. 目录结构
@@ -52,7 +52,7 @@ pm-quant/
 │   ├── types.py              # 强类型策略数据结构（SpotSnapshot / WindowContext / Signal）
 │   ├── estimator.py          # Student-t(5) 亚式 TWAP 定价与双周期波动率
 │   ├── fees.py               # CLOB V2 扣股手续费与净边际计算
-│   └── policy.py             # 分档 FAK 缓冲 / 防毒门控 / 自动止盈止损（仅正买）
+│   └── policy.py             # 分档 FAK 缓冲 / 防毒门控 / 终局保本 Flip（仅正买，无盘中 TP/SL）
 ├── sim/                      # 拟真撮合、历史回放、压力测试与科学体检
 │   ├── matcher.py            # 动态 RTT 延迟 + FIFO 排队 + 逐档 VWAP + CLOB V2 预算 FAK 撮合
 │   ├── replay.py             # 事件驱动历史回放器（含 Walk-Forward 按日分片与多延迟对比）
@@ -114,14 +114,13 @@ PM_SPOT_WS_PROVIDER=binance python main.py run
 
 默认即为正买口径（pm-live 策略核已移除反向买）；账本写入 `data/2_ledgers/v3.7/`，与 v3.6 完全隔离。
 
-**成本口径（v3.7 统一）**：账本与策略共用 CLOB V2 口径——`rate=0.05`，BUY 现金只付毛股金额、手续费从到手股数里扣（`fee_shares = fee_usd / price`），SELL 从美元回款里扣费。旧的 0.07 现金扣费 + 毛股入账口径已移除，因为它系统性低估 PnL 并扭曲自动止盈/止损的价格基准。A/B 对照（`PM_USE_LIVE_STRATEGY=0`）只比较决策规则，成本口径保持一致。
+**成本口径（v3.7 统一）**：账本与策略共用 CLOB V2 口径——`rate=0.05`，BUY 现金只付毛股金额、手续费从到手股数里扣（`fee_shares = fee_usd / price`），SELL 从美元回款里扣费。旧的 0.07 现金扣费 + 毛股入账口径已移除，因为它系统性低估 PnL 并扭曲价格基准。A/B 对照（`PM_USE_LIVE_STRATEGY=0`）只比较决策规则，成本口径保持一致。
 
 **定价口径**：生产路径的 `p_fair` 始终来自 `core/estimator.py`（v3.6 校准的 Student-t 模型），`strategy/estimator.py` 随策略包一并移植但未接入决策链。因此这是「pm-live 决策规则 + v3.6 定价核」的组合，不是 pm-live 的完整复刻；A/B 对比时需把这层差异考虑进去。`perp_velocity_bps` 同理：pm-quant 没有永续行情源，适配层传 `None`（pm-live 视为 0），永续先导防毒信号不生效。
 
 | 环境变量 | 默认 | 含义 |
 | --- | --- | --- |
 | `PM_USE_LIVE_STRATEGY` | `1` | `0` = 回退到 v3.6 原 `core/policy.py`（A/B 对照） |
-| `PM_LIVE_AUTO_EXIT` | `1` | 盘中自动止盈/有耐心止损（模拟里以 `taker_unwind` 卖出实现） |
 | `PM_LIVE_TAKER_FEE_RATE` | `0.05` | CLOB V2 费率；必须与账本 `TAKER_FEE_RATE` 一致，否则启动校验拒绝 |
 | `PM_SIM_FAK_BUDGET` | `1` | `1` = 按 FAK 美元预算撮合（成交更便宜会买到 >5 股）；`0` = 旧股数撮合 |
 | `PM_SIM_LATENCY` | `rtt` | `cross_continent` = 复现 pm-live 实测跨洲延迟（中位 1.225s / p90 3.57s / max 5.81s） |
@@ -132,7 +131,7 @@ PM_SPOT_WS_PROVIDER=binance python main.py run
 示例（单独服务器跑："pm-live 策略 + 跨洲延迟"压力场景）：
 
 ```bash
-PM_LIVE_AUTO_EXIT=1 PM_SIM_FAK_BUDGET=1 PM_SIM_LATENCY=cross_continent \
+PM_SIM_FAK_BUDGET=1 PM_SIM_LATENCY=cross_continent \
   python main.py run
 ```
 

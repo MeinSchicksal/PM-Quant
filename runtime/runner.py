@@ -1837,17 +1837,10 @@ class PaperRunner:
             decision = Decision(action="wait", reason=f"Dead-man switch active: {deadman_reason}")
         else:
             use_live_strategy = bool(eval_params.get("USE_LIVE_STRATEGY", False))
-            live_exit = None
             if use_live_strategy:
-                # pm-live auto TP/SL is a FAK SELL (taker_unwind); it takes priority
-                # over any new entry decision on the same frame.
-                live_exit = self._get_live_policy().auto_exit(
-                    self.pos_up, self.pos_down, book_up, book_down, spot,
-                    tau, now, p_fair, eval_params,
-                )
-            if live_exit is not None:
-                decision = live_exit
-            elif use_live_strategy:
+                # v3.7: no intraday auto TP/SL sell-back; entry decisions only.
+                # The v3.6 terminal break-even flip (taker_unwind) stays inside
+                # the strategy core and is unchanged.
                 decision = self._get_live_policy().decide(
                     self.pos_up, self.pos_down, book_up, book_down, spot,
                     tau, now, eval_params, cb_active, cb_reason, p_fair,
@@ -2027,9 +2020,10 @@ class PaperRunner:
 
             ioc_limit_px = _compute_pre_submit_ioc_limit()
 
-            # v3.7: an auto TP/SL unwind must be allowed to clear the FULL position,
-            # which can be a non-integer < 5 shares after CLOB V2 fee-in-shares
-            # deduction (e.g. 4.87). Only new/hedge entries obey the lot floor.
+            # A taker_unwind (terminal break-even flip) must be able to clear the
+            # FULL position, which can be a non-integer < 5 shares after CLOB V2
+            # fee-in-shares deduction (e.g. 4.87). Only new/hedge entries obey
+            # the lot floor. (v3.7 auto TP/SL was removed; flip still uses this.)
             min_shares_for_action = 0.0 if action.action == "taker_unwind" else min_order_sh
             if want < min_shares_for_action - 1e-4:
                 filled, vwap = 0.0, 0.0
