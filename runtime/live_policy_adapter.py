@@ -9,10 +9,12 @@ The original core/policy.py stays intact as an A/B control. Set
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import Any, Dict, Optional, Tuple
 
 from config import PARAMS
 from core.types import Decision, OrderBook, Position, SpotState
+from sim.matcher import is_books_consistent
 from strategy.config import build_strategy_config
 from strategy.policy import evaluate_auto_exit, evaluate_signal, is_stop_loss_zone
 from strategy.types import (
@@ -127,6 +129,18 @@ class LivePolicyAdapter:
         self._first_entry_t: Optional[float] = None
         self._last_t: Optional[float] = None
         self._held_side: Optional[str] = None
+        self._last_auto_exit_t: Optional[float] = None
+        # Window lock is driven by the runner's `window_unwound` flag, which
+        # flips only after the FAK SELL actually fills (pm-live parity: a
+        # rejected sell may retry up to auto_exit_max_attempts).
+        # Anti-pulse signal persistence (pm-live oms engine).
+        self._persist_sig_key: Optional[Tuple[str, str]] = None
+        self._persist_sig_since: float = 0.0
+        # 5-point smoothed prob tracker feeding pyramid pullback guard.
+        self._prob_hist: deque = deque(maxlen=240)
+        self._last_prob_sample_t: float = 0.0
+        self._peak_prob_up: float = 0.0
+        self._peak_prob_down: float = 0.0
 
     def _tick_window(self, tau_s: float, now: float) -> None:
         # New 5-minute window: tau jumps back from ~0 to ~300.
@@ -136,6 +150,49 @@ class LivePolicyAdapter:
         dt = 0.0 if self._last_t is None else max(0.0, float(now) - float(self._last_t))
         self._last_t = float(now)
         self._dt = dt
+
+    def _update_prob_tracker(
+        self, now: float, book_up: OrderBook, book_down: OrderBook
+    ) -> Tuple[Optional[float], Optional[float]]:
+        """Port of pm-live `_push_prob_sample` + `_update_prob_tracker`.
+
+        Only consistent, tight dual books are sampled; peak is a 5-point moving
+        average (never a single tick). Returns (prob_chg_30s_up, prob_chg_30s_down).
+        """
+        mu, md = book_up.mid, book_down.mid
+        tol = float(self.cfg.book_consistency_tolerance)
+        if (
+            mu is not None and md is not None
+            and 0.0 < float(mu) < 1.0 and 0.0 < float(md) < 1.0
+            and is_books_consistent(book_up, book_down, tol)
+            and (book_up.spread or 1.0) <= 0.15 + 1e-6
+            and (book_down.spread or 1.0) <= 0.15 + 1e-6
+        ):
+            if not self._prob_hist or (now - self._last_prob_sample_t) >= 0.5:
+                self._prob_hist.append((float(now), float(mu), float(md)))
+                self._last_prob_sample_t = float(now)
+                if len(self._prob_hist) >= 5:
+                    last5 = list(self._prob_hist)[-5:]
+                    sm_u = sum(x[1] for x in last5) / 5.0
+                    sm_d = sum(x[2] for x in last5) / 5.0
+                    self._peak_prob_up = max(self._peak_prob_up, round(sm_u, 4))
+                    self._peak_prob_down = max(self._peak_prob_down, round(sm_d, 4))
+
+        if len(self._prob_hist) < 2 or mu is None or md is None:
+            return None, None
+        if (now - self._prob_hist[0][0]) < 15.0:
+            return None, None
+        target_t = float(now) - 30.0
+        ref = self._prob_hist[0]
+        for pt in self._prob_hist:
+            if pt[0] <= target_t + 1.0:
+                ref = pt
+            else:
+                break
+        ref_age = float(now) - ref[0]
+        if not (15.0 <= ref_age <= 40.0):
+            return None, None
+        return round(float(mu) - ref[1], 4), round(float(md) - ref[2], 4)
 
     def decide(
         self,
@@ -153,7 +210,21 @@ class LivePolicyAdapter:
         entries_count: int,
     ) -> Decision:
         self._tick_window(tau_s, now)
-        ctx = _live_context(tau_s, dict(params, ENTRIES_COUNT=entries_count), cb_active, cb_reason)
+        # pm-live parity: after an auto TP/SL FILL the runner sets window_unwound
+        # and the whole window is locked (no re-entry until the next 5m slug).
+        if bool(params.get("WINDOW_UNWOUND", False)):
+            return Decision(action="wait", reason="本轮已自动止盈/止损锁定，下轮自动恢复")
+
+        chg_up, chg_dn = self._update_prob_tracker(now, book_up, book_down)
+        p_ctx = dict(
+            params,
+            ENTRIES_COUNT=entries_count,
+            PEAK_PROB_UP=self._peak_prob_up,
+            PEAK_PROB_DOWN=self._peak_prob_down,
+            PROB_CHG_30S_UP=chg_up,
+            PROB_CHG_30S_DOWN=chg_dn,
+        )
+        ctx = _live_context(tau_s, p_ctx, cb_active, cb_reason)
         signal = evaluate_signal(
             pos_up=_live_position(pos_up),
             pos_down=_live_position(pos_down),
@@ -164,7 +235,30 @@ class LivePolicyAdapter:
             cfg=self.cfg,
             p_up=p_fair,
         )
-        return _buy_decision(signal, p_fair)
+
+        decision = _buy_decision(signal, p_fair)
+        if decision.action != "taker_buy" or signal.side is None:
+            self._persist_sig_key = None
+            self._persist_sig_since = 0.0
+            return decision
+
+        # Anti-pulse: require the same (side, intent) signal to stay alive for
+        # signal_persist_s before firing (pm-live oms engine parity).
+        persist_s = float(self.cfg.signal_persist_s)
+        if persist_s > 0.0:
+            key = (str(signal.side), str(getattr(signal, "intent", "") or ""))
+            if key != self._persist_sig_key:
+                self._persist_sig_key = key
+                self._persist_sig_since = float(now)
+            held = max(0.0, float(now) - self._persist_sig_since)
+            if held + 1e-6 < persist_s:
+                return Decision(
+                    action="wait",
+                    reason=f"持续错价确认中 ({signal.side} {held:.2f}s/{persist_s:.2f}s)",
+                )
+        self._persist_sig_key = None
+        self._persist_sig_since = 0.0
+        return decision
 
     def auto_exit(
         self,
@@ -179,7 +273,7 @@ class LivePolicyAdapter:
         cfg_params: Dict[str, Any],
     ) -> Optional[Decision]:
         """Return a taker_unwind Decision when pm-live auto TP/SL fires (paper only)."""
-        if not self.cfg.auto_exit_enabled:
+        if not self.cfg.auto_exit_enabled or bool(cfg_params.get("WINDOW_UNWOUND", False)):
             return None
         self._tick_window(tau_s, now)
         dt = getattr(self, "_dt", 0.0)
@@ -191,7 +285,14 @@ class LivePolicyAdapter:
             return None
         if self._first_entry_t is None:
             self._first_entry_t = float(now)
-        self.hold_age_s = max(0.0, float(now) - float(self._first_entry_t))
+        # pm-live measures hold age from the LAST entry (a pyramid add restarts
+        # the clock). Runner supplies SECONDS_SINCE_LAST_ENTRY; fall back to
+        # first-entry tracking for isolated unit tests.
+        secs_entry = cfg_params.get("SECONDS_SINCE_LAST_ENTRY")
+        if secs_entry is None:
+            self.hold_age_s = max(0.0, float(now) - float(self._first_entry_t))
+        else:
+            self.hold_age_s = max(0.0, _f(secs_entry, self.hold_age_s))
         held_book = book_up if side == "Up" else book_down
         best_bid = held_book.best_bid
         if best_bid is None:
@@ -200,7 +301,6 @@ class LivePolicyAdapter:
 
         held_pos = pos_up if side == "Up" else pos_down
         lspot = _live_spot(spot, now)
-        live_ctx = _live_context(tau_s, cfg_params, False, "")
         weak = is_stop_loss_zone(
             held_side=side,
             held_avg=held_pos.avg_price,
@@ -212,6 +312,16 @@ class LivePolicyAdapter:
 
         if self.auto_exit_attempts >= int(self.cfg.auto_exit_max_attempts):
             return None
+        if self._last_auto_exit_t is not None and (float(now) - self._last_auto_exit_t) < 3.0:
+            return None
+        # Chart price for "near settlement line" TP uses the Chainlink/poly
+        # mark when fresh, not the raw spot source (pm-live parity).
+        chart_px = lspot.poly_spot if lspot.poly_spot_fresh and lspot.poly_spot else lspot.price
+        twap_gap = (
+            abs(float(chart_px) - float(lspot.open_price))
+            if float(chart_px) > 0.0 and float(lspot.open_price) > 0.0
+            else None
+        )
         result = evaluate_auto_exit(
             pos_up=_live_position(pos_up),
             pos_down=_live_position(pos_down),
@@ -223,18 +333,20 @@ class LivePolicyAdapter:
             hold_age_s=self.hold_age_s,
             peak_bid=self.peak_bid,
             sl_weak_dur_s=self.sl_weak_dur_s,
-            twap_gap_usd=(_f(spot.price) - _f(spot.open_price)),
+            twap_gap_usd=twap_gap,
             cfg=self.cfg,
         )
         if result is None:
             return None
         _intent, out_side, shares, floor_px, reason = result
         self.auto_exit_attempts += 1
+        self._last_auto_exit_t = float(now)
+        out_shares = min(float(shares), max(0.0, _f(pos_up.shares if out_side == "Up" else pos_down.shares)))
         return Decision(
             action="taker_unwind",
             side=out_side,
             price=float(best_bid),
-            size=min(float(shares), max(0.0, _f(pos_up.shares if out_side == "Up" else pos_down.shares))),
+            size=out_shares,
             limit_price=max(0.01, min(0.99, float(floor_px))),
             intent=str(_intent),
             reason=reason,

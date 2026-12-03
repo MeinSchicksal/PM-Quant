@@ -2004,9 +2004,13 @@ class PaperRunner:
 
             ioc_limit_px = _compute_pre_submit_ioc_limit()
 
-            if want < min_order_sh - 1e-4:
+            # v3.7: an auto TP/SL unwind must be allowed to clear the FULL position,
+            # which can be a non-integer < 5 shares after CLOB V2 fee-in-shares
+            # deduction (e.g. 4.87). Only new/hedge entries obey the lot floor.
+            min_shares_for_action = 0.0 if action.action == "taker_unwind" else min_order_sh
+            if want < min_shares_for_action - 1e-4:
                 filled, vwap = 0.0, 0.0
-                reject_reason = f"违反最小下单量规则: 下单股数 {want:.2f} < {min_order_sh:.1f} 股"
+                reject_reason = f"违反最小下单量规则: 下单股数 {want:.2f} < {min_shares_for_action:.1f} 股"
                 self._apply_taker_outcome(
                     fill_ts=fill_ts, now=now, action=action, want=want,
                     is_buy=is_buy, filled=filled, vwap=vwap, reject_reason=reject_reason,

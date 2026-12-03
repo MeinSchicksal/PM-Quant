@@ -86,8 +86,10 @@ pm-quant/
 # 安装依赖
 pip install -r requirements.txt
 
-# 运行全部单元测试
+# 运行全部单元测试（唯一官方入口；legacy 回归固定跑 v3.6 对照核，v3.7 套件单测 pm-live 策略）
 python main.py test
+# 也可从仓库根目录跑标准发现（tests/__init__.py 会固定 legacy 对照核）
+python -m unittest discover
 
 # 启动完整系统（交易引擎 + Web 看板 :8900）
 python main.py start 8900 --no-browser

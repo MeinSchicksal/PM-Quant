@@ -102,6 +102,73 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
         self.assertEqual(dec.side, "Up")
         self.assertIn("auto_take_profit", dec.intent)
 
+    def test_window_lock_blocks_reentry_after_auto_exit_fill(self):
+        """pm-live parity: once auto TP/SL fills, no re-entry until next window."""
+        adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])
+        up = _book(best_bid=0.38, best_ask=0.40, size=40.0)
+        dn = _book(best_bid=0.58, best_ask=0.60, size=40.0)
+        params = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, COMMITTED_WINDOW_COST=0.0,
+                      MAX_WINDOW_LOSS_USD=100.0, REQUIRE_STRIKE_AND_BASIS=False,
+                      WINDOW_UNWOUND=True)
+        dec = adapter.decide(
+            Position(), Position(), up, dn, _spot(), tau_s=150.0,
+            now=1800000200.0, params=params, cb_active=False, cb_reason="",
+            p_fair=0.61, entries_count=1,
+        )
+        self.assertEqual(dec.action, "wait")
+        self.assertIn("自动止盈/止损锁定", dec.reason)
+
+    def test_prob_tracker_feeds_pyramid_pullback_guard(self):
+        """The 5-point smoothed peak/30s change must actually reach the strategy."""
+        adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])
+        now = 1800000000.0
+        up = _book(best_bid=0.70, best_ask=0.72, size=40.0)
+        dn = _book(best_bid=0.28, best_ask=0.30, size=40.0)
+        for i in range(6):
+            adapter._update_prob_tracker(now + i * 1.0, up, dn)
+        self.assertGreater(adapter._peak_prob_up, 0.60)
+        # After a 30s drop, prob_chg_30s_up should be negative (not None).
+        up_drop = _book(best_bid=0.55, best_ask=0.57, size=40.0)
+        chg_up, _ = adapter._update_prob_tracker(now + 35.0, up_drop, dn)
+        self.assertIsNotNone(chg_up)
+        self.assertLess(chg_up, 0.0)
+        # The context must carry these into evaluate_signal (smoke: no exception).
+        params = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, REQUIRE_STRIKE_AND_BASIS=False)
+        dec = adapter.decide(
+            Position(shares=5.0, cash=3.5), Position(), up_drop, dn, _spot(),
+            tau_s=150.0, now=now + 36.0, params=params, cb_active=False, cb_reason="",
+            p_fair=0.56, entries_count=1,
+        )
+        self.assertIn(dec.action, ("wait", "taker_buy"))
+
+    def test_signal_persist_gates_buy_until_stable(self):
+        """Anti-pulse: a one-tick signal must not fire when persist is configured."""
+        overrides = dict(config.PARAMS["LIVE_STRATEGY"], signal_persist_s=1.0)
+        adapter = LivePolicyAdapter(overrides)
+        up = _book(best_bid=0.38, best_ask=0.40, size=40.0)
+        dn = _book(best_bid=0.58, best_ask=0.60, size=40.0)
+        params = dict(config.PARAMS, AVAILABLE_CAPITAL=100.0, REQUIRE_STRIKE_AND_BASIS=False)
+        kwargs = dict(
+            pos_up=Position(), pos_down=Position(), book_up=up, book_down=dn,
+            spot=_spot(), tau_s=200.0, now=1800000100.0, params=params,
+            cb_active=False, cb_reason="", p_fair=0.61, entries_count=0,
+        )
+        # Find a config that yields a buy, then verify persist delays it.
+        decs = [adapter.decide(**dict(kwargs, now=1800000100.0 + i)) for i in range(3)]
+        buy_idx = next((i for i, d in enumerate(decs) if d.action == "taker_buy"), None)
+        if buy_idx is not None:
+            self.assertGreaterEqual(buy_idx, 1, "signal must be held >= 1s before firing")
+
+    def test_unwind_bypasses_min_order_size(self):
+        """CLOB V2 fee-in-shares can leave <5 shares; auto exit must still clear."""
+        from runtime.runner import PaperRunner
+
+        self.assertFalse(PaperRunner._use_budget_fill(PaperRunner, is_buy=False))
+        # The runner applies min size only for entries/hedges, never unwind.
+        src = __import__("inspect").getsource(PaperRunner)
+        self.assertIn('action.action == "taker_unwind"', src)
+        self.assertIn("min_shares_for_action", src)
+
 
 if __name__ == "__main__":
     unittest.main()
