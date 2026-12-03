@@ -1,6 +1,6 @@
 # PM-Quant (`v3.7` · 纯纸面 / pm-live 策略核)
 
-面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。`v3.7` 在 `v3.6` 的拟真撮合与账本底座上，接入 `pm-live` 的**纯策略核**（分档动态 FAK 缓冲、反向买、微观结构防毒门控、盘中自动止盈/止损），**不含任何实盘下单、核单、赎回代码**。所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果，可在独立服务器上直接观察策略表现。
+面向 **Polymarket BTC 5 分钟 Up/Down 二元预测市场**的自动化纸面（Paper）量化研究与监控系统。`v3.7` 在 `v3.6` 的拟真撮合与账本底座上，接入 `pm-live` 的**纯策略核**（分档动态 FAK 缓冲、微观结构防毒门控、盘中自动止盈/止损，仅正买），**不含任何实盘下单、核单、赎回代码**。所有交易记录均基于真实实时行情或录制历史事件流的拟真撮合结果，可在独立服务器上直接观察策略表现。
 
 > 策略来源：`D:/pm-live/strategy/{types,estimator,fees,policy}.py`（纯函数、零 IO）。其 exchange / oms / risk / redeem 模块**未移植**。原 `core/policy.py` 保留作 A/B 对照，设 `PM_USE_LIVE_STRATEGY=0` 即回退。
 
@@ -26,8 +26,8 @@
 
 **v3.7 默认启用的 pm-live 策略增强（`strategy/policy.py`，纯纸面执行）**：
 
-- 分档动态 FAK 缓冲：净边际高出动态门槛 5/10 个百分点时，限价缓冲由 `+2¢` 放宽到 `+3¢/+4¢`，代码级硬顶 `4¢`，逐 tick 正边际硬锁不变；反向买模式下自动锁回基础缓冲；
-- 反向买（`PM_LIVE_INVERT=1`，pm-live 线上生产默认）：仅在原策略触发时反手买对侧，杜绝假边际抄深水底；改回正向设 `0`；
+- 分档动态 FAK 缓冲：净边际高出动态门槛 5/10 个百分点时，限价缓冲由 `+2¢` 放宽到 `+3¢/+4¢`，代码级硬顶 `4¢`，逐 tick 正边际硬锁不变；
+- 仅正买：pm-live 的反向买分支已从策略核中移除，模型看涨买 Up、看跌买 Down，不提供反向买开关；
 - 微观结构防毒门控：卖一挂单量/有效深度/买盘支撑/买卖失衡比四重门槛 + 可选错价持续确认，滤掉薄盘一触即碎的毒单；
 - 盘中自动止盈（冲高回落 / 现货反向急冲 / 尾盘贴线三种苗头锁利）与有耐心的自动止损（持仓 50s 后 + 连续 15s 劣势 + 仍有残值才割），以 `taker_unwind` 在模拟中真实卖出；
 - CLOB V2 真实性：固定美元预算 FAK（更便宜的成交会买到 >5 股）、按扣股口径计算净边际、可选跨洲延迟情景。
@@ -52,7 +52,7 @@ pm-quant/
 │   ├── types.py              # 强类型策略数据结构（SpotSnapshot / WindowContext / Signal）
 │   ├── estimator.py          # Student-t(5) 亚式 TWAP 定价与双周期波动率
 │   ├── fees.py               # CLOB V2 扣股手续费与净边际计算
-│   └── policy.py             # 分档 FAK 缓冲 / 反向买 / 防毒门控 / 自动止盈止损
+│   └── policy.py             # 分档 FAK 缓冲 / 防毒门控 / 自动止盈止损（仅正买）
 ├── sim/                      # 拟真撮合、历史回放、压力测试与科学体检
 │   ├── matcher.py            # 动态 RTT 延迟 + FIFO 排队 + 逐档 VWAP + CLOB V2 预算 FAK 撮合
 │   ├── replay.py             # 事件驱动历史回放器（含 Walk-Forward 按日分片与多延迟对比）
@@ -112,12 +112,11 @@ PM_SPOT_WS_PROVIDER=binance python main.py run
 
 ### v3.7 策略实验开关（独立服务器跑分用）
 
-默认即为 pm-live 生产口径；账本写入 `data/2_ledgers/v3.7/`，与 v3.6 完全隔离。
+默认即为正买口径（pm-live 策略核已移除反向买）；账本写入 `data/2_ledgers/v3.7/`，与 v3.6 完全隔离。
 
 | 环境变量 | 默认 | 含义 |
 | --- | --- | --- |
 | `PM_USE_LIVE_STRATEGY` | `1` | `0` = 回退到 v3.6 原 `core/policy.py`（A/B 对照） |
-| `PM_LIVE_INVERT` | `1` | pm-live 线上默认"反向买"：原看涨信号改买 Down；`0` = 正向 |
 | `PM_LIVE_AUTO_EXIT` | `1` | 盘中自动止盈/有耐心止损（模拟里以 `taker_unwind` 卖出实现） |
 | `PM_LIVE_TAKER_FEE_RATE` | `0.05` | pm-live CLOB V2 生产费率（账本仍按 0.07 保守现金扣费） |
 | `PM_SIM_FAK_BUDGET` | `1` | `1` = 按 FAK 美元预算撮合（成交更便宜会买到 >5 股）；`0` = 旧股数撮合 |
@@ -127,7 +126,7 @@ PM_SPOT_WS_PROVIDER=binance python main.py run
 示例（单独服务器跑："pm-live 策略 + 跨洲延迟"压力场景）：
 
 ```bash
-PM_LIVE_INVERT=1 PM_LIVE_AUTO_EXIT=1 PM_SIM_FAK_BUDGET=1 PM_SIM_LATENCY=cross_continent \
+PM_LIVE_AUTO_EXIT=1 PM_SIM_FAK_BUDGET=1 PM_SIM_LATENCY=cross_continent \
   python main.py run
 ```
 

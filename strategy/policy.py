@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-from dataclasses import replace
 import math
 from typing import Optional, Tuple
 
@@ -160,9 +159,6 @@ def resolve_fak_slippage_ticks(
     """
     hard = float(FAK_SLIPPAGE_HARD_CAP_TICKS)
     base = max(0.0, min(hard, float(cfg.taker_ioc_slippage_ticks)))
-    # 反向买模式下 p_eff - ask 天然偏大，不触发 L1/L2 放宽，锁回基础滑点缓冲防止每笔自动追高 +4¢
-    if cfg.invert_signals:
-        return base
     l1 = max(base, min(hard, float(cfg.taker_slippage_ticks_l1)))
     l2 = max(l1, min(hard, float(cfg.taker_slippage_ticks_l2)))
     if not (math.isfinite(sig_px) and math.isfinite(p_side) and math.isfinite(base_edge)) or sig_px <= 0.0:
@@ -425,12 +421,11 @@ def _check_book_microstructure(
     return None
 
 
-def _is_adverse_shock(side: Side, spot: SpotSnapshot, thresh_bps: float, *, invert: bool = False) -> bool:
-    """方向性防接飞刀：主现货源或 Binance 永续先导任一反向急砸超阈值即拦截逆势买单（反向买模式下同步取反）。"""
+def _is_adverse_shock(side: Side, spot: SpotSnapshot, thresh_bps: float) -> bool:
+    """方向性防接飞刀：主现货源或 Binance 永续先导任一反向急砸超阈值即拦截逆势买单。"""
     vel = float(spot.velocity_bps or 0.0)
     perp_v = spot.perp_velocity_bps
-    eff_side: Side = ("Down" if side == "Up" else "Up") if invert else side
-    if eff_side == "Up":
+    if side == "Up":
         return vel <= -thresh_bps or (perp_v is not None and float(perp_v) <= -thresh_bps)
     return vel >= thresh_bps or (perp_v is not None and float(perp_v) >= thresh_bps)
 
@@ -548,10 +543,9 @@ def _plan_inventory_management(
     eff_pyr_cooldown = max(cfg.secondary_entry_cooldown_s, cfg.reentry_cooldown_s) if is_post_flip_inv else cfg.secondary_entry_cooldown_s
     pullback_blocked_note = ""
 
-    # 1) 中盘优质控均价加仓（反向买模式下关闭，杜绝越逆势越加仓）
+    # 1) 中盘优质控均价加仓
     if (
         cfg.enable_pyramid_add
-        and not cfg.invert_signals
         and held_shares >= full_lot_floor - 1e-4
         and (cfg.pyramid_allow_after_flip or (opp_shares < 1e-4 and ctx.flips_used == 0))
         and (held_shares + cfg.min_order_shares) <= max_net_shares + net_tol + 1e-4
@@ -569,7 +563,7 @@ def _plan_inventory_management(
             ctx=ctx,
             cfg=cfg,
         )
-        adverse_held = _is_adverse_shock(held_side, spot, adverse_thresh, invert=cfg.invert_signals)
+        adverse_held = _is_adverse_shock(held_side, spot, adverse_thresh)
         if pyr_lim is not None and not adverse_held:
             p_min, p_max, p_spread, p_edge = pyr_lim
             add_target = min(
@@ -593,7 +587,7 @@ def _plan_inventory_management(
             ):
                 vis_filled, eff_ask, worst_px = walk_ask_vwap(held_book, add_sz)
                 held_div = ctx.extreme_div_up_s if held_side == "Up" else ctx.extreme_div_down_s
-                div_bad = (not cfg.invert_signals) and (p_held - eff_ask) > cfg.max_plausible_edge + 1e-9 and held_div >= cfg.max_plausible_edge_persist_s - 1e-6
+                div_bad = (p_held - eff_ask) > cfg.max_plausible_edge + 1e-9 and held_div >= cfg.max_plausible_edge_persist_s - 1e-6
                 pullback_bad = _is_pyramid_pullback_falling(held_side, eff_ask, ctx, cfg)
                 if pullback_bad:
                     pk_v = ctx.peak_prob_up if held_side == "Up" else ctx.peak_prob_down
@@ -631,7 +625,7 @@ def _plan_inventory_management(
 
     # 2) 终局保本反转调仓（Flip）
     p_opp = 1.0 - p_held
-    adverse_opp = _is_adverse_shock(opp_side, spot, adverse_thresh, invert=cfg.invert_signals)
+    adverse_opp = _is_adverse_shock(opp_side, spot, adverse_thresh)
     if (
         cfg.enable_reversal_flip
         and not adverse_opp
@@ -665,7 +659,7 @@ def _plan_inventory_management(
             if flip_sz >= cfg.min_order_shares - 1e-4:
                 vis_filled, eff_ask, worst_px = walk_ask_vwap(opp_book, flip_sz)
                 opp_div = ctx.extreme_div_up_s if opp_side == "Up" else ctx.extreme_div_down_s
-                div_bad = (not cfg.invert_signals) and (p_opp - eff_ask) > cfg.max_plausible_edge + 1e-9 and opp_div >= cfg.max_plausible_edge_persist_s - 1e-6
+                div_bad = (p_opp - eff_ask) > cfg.max_plausible_edge + 1e-9 and opp_div >= cfg.max_plausible_edge_persist_s - 1e-6
                 if vis_filled >= flip_sz - 1e-6 and cfg.flip_min_price - 1e-6 <= eff_ask <= cfg.flip_max_price + 1e-6 and not div_bad:
                     fee = _fee(eff_ask, cfg, fee_r, fee_e)
                     need_cash = flip_sz * _cash_per_share(eff_ask, cfg, fee_r, fee_e)
@@ -830,7 +824,7 @@ def _evaluate_forward_signal(
         )
         is_add_like = is_post_flip or is_partial_same_add
         if is_partial_same_add:
-            if cfg.invert_signals or not cfg.enable_pyramid_add:
+            if not cfg.enable_pyramid_add:
                 continue
             if not (cfg.pyramid_min_tau_s <= tau_s <= min(cfg.pyramid_max_tau_s, cfg.early_phase_min_tau_s)):
                 continue
@@ -862,7 +856,7 @@ def _evaluate_forward_signal(
         if side_after > max_side_shares + side_tol + 1e-4 or net_after > eff_net_lim + 1e-4:
             continue
 
-        adverse = _is_adverse_shock(side, spot, adverse_thresh, invert=cfg.invert_signals)
+        adverse = _is_adverse_shock(side, spot, adverse_thresh)
         if adverse:
             p_tag = f", 永续={spot.perp_velocity_bps:+.1f}bps" if spot.perp_velocity_bps is not None else ""
             block_reason = f"逆向急跌防接飞刀 ({side}, 现货={vel_signed:+.1f}bps{p_tag})"
@@ -884,7 +878,7 @@ def _evaluate_forward_signal(
             continue
 
         div_dur = ctx.extreme_div_up_s if side == "Up" else ctx.extreme_div_down_s
-        if (not cfg.invert_signals) and (p_side - eff_ask) > cfg.max_plausible_edge + 1e-9 and div_dur >= cfg.max_plausible_edge_persist_s - 1e-6:
+        if (p_side - eff_ask) > cfg.max_plausible_edge + 1e-9 and div_dur >= cfg.max_plausible_edge_persist_s - 1e-6:
             block_reason = f"持续极端分歧防灾拦截 ({side} P*={p_side:.2f} vs ask=${eff_ask:.2f})"
             continue
 
@@ -915,7 +909,6 @@ def _evaluate_forward_signal(
         p_side = p_fair_up if side == "Up" else p_fair_down
         intent = "pyramid_add" if is_add_like else "entry_lead"
         tag = ("翻后顺势加仓 FAK" if is_post_flip else "残仓控均价加仓 FAK") if is_add_like else "净边际吃单 FAK"
-        inv_prefix = "[反向买] " if cfg.invert_signals else ""
         return Signal(
             action="buy",
             side=side,
@@ -924,124 +917,13 @@ def _evaluate_forward_signal(
             size=best_size,
             net_edge=round(edge, 4),
             intent=intent,
-            reason=f"{inv_prefix}{tag} ({best_size:.0f}股): {side} ask=${eff_ask:.2f} (限价=${lim:.2f}, P*={p_side:.2f}, 扣费净边际={edge:+.3f})",
+            reason=f"{tag} ({best_size:.0f}股): {side} ask=${eff_ask:.2f} (限价=${lim:.2f}, P*={p_side:.2f}, 扣费净边际={edge:+.3f})",
         )
 
     if block_reason:
         return Signal(reason=block_reason)
     return Signal(
         reason=f"盘口无足够净边际 (P*(Up)={p_fair_up:.2f}, Up={book_up.best_bid}/{book_up.best_ask}, Dn={book_down.best_bid}/{book_down.best_ask})"
-    )
-
-
-def _evaluate_inverted_signal(
-    pos_up: Position,
-    pos_down: Position,
-    book_up: OrderBook,
-    book_down: OrderBook,
-    spot: SpotSnapshot,
-    ctx: WindowContext,
-    cfg: StrategyConfig,
-    p_up: Optional[float] = None,
-) -> Signal:
-    """方案 A 反向买决策：严格按原正向策略触发的信号反手买对侧。
-
-    原则：
-    1. 绝不翻转模型胜率制造假边际：原正向策略不出手的地方（例如单边 $0.80 悬殊盘），反买绝不凭空抄 $0.20 彩票底；
-    2. 每轮最多出手 1 笔（不逆势加仓、不反手 Flip），下单后持有至结算或手动平仓；
-    3. 翻转到对侧后，重新校验对侧真实盘口点差、微观深度、可用余额、单笔名义额与单窗预算，并锁死基础 +2¢ 滑点。
-    """
-    raw_p_up = estimate_p_fair(spot, ctx.tau_s, min_vol_bps=cfg.min_model_vol_bps) if p_up is None else float(p_up)
-    tau_s = ctx.tau_s
-    if tau_s < cfg.entry_min_tau_s:
-        return Signal(reason=f"尾盘全线冻结 (tau {tau_s:.0f}s < {cfg.entry_min_tau_s:.0f}s)，持仓等待结算")
-
-    u_sh, d_sh = pos_up.shares, pos_down.shares
-    if u_sh >= 0.01 or d_sh >= 0.01:
-        held_side: Side = "Up" if u_sh >= d_sh else "Down"
-        held_sh = u_sh if held_side == "Up" else d_sh
-        held_avg = pos_up.avg_price if held_side == "Up" else pos_down.avg_price
-        p_real_held = raw_p_up if held_side == "Up" else (1.0 - raw_p_up)
-        return Signal(
-            reason=f"[反向买] 持有 {held_sh:.1f} 股 {held_side} @ ${held_avg:.2f} 至结算 (本轮限1笔, 真实P*={p_real_held:.2f})"
-        )
-    if ctx.entries_count >= 1:
-        return Signal(reason=f"[反向买] 本窗出手次数已达上限 ({ctx.entries_count}/1)")
-
-    # 1) 完整运行原正向策略：只有原策略明确决定买入时，反买才触发
-    cfg_fwd = replace(cfg, invert_signals=False)
-    orig_sig = _evaluate_forward_signal(
-        Position(), Position(), book_up, book_down, spot, ctx, cfg_fwd, p_up=raw_p_up
-    )
-    if orig_sig.action != "buy" or orig_sig.side is None:
-        return orig_sig
-
-    # 2) 将原策略买入方向翻转至对侧，并按对侧真实盘口与资金边界严格核验
-    orig_side: Side = orig_sig.side
-    inv_side: Side = "Down" if orig_side == "Up" else "Up"
-    inv_book = book_down if inv_side == "Down" else book_up
-    live_vol = float(spot.realized_vol_bps or cfg.min_model_vol_bps)
-    fee_r, fee_e = ctx.market_fee_rate, ctx.market_fee_exponent
-
-    inv_ask = inv_book.best_ask
-    if inv_ask is None or inv_ask <= 0.0 or inv_book.spread > cfg.max_taker_spread + 1e-6:
-        return Signal(
-            reason=f"[反向买] 原策略触发买 {orig_side}@${orig_sig.signal_price:.2f}，但对侧 {inv_side} 盘口过宽/无卖盘 (spread={inv_book.spread:.2f})"
-        )
-
-    inv_max_px = 0.90
-    inv_size = _resolve_order_size(orig_sig.size, inv_book, inv_max_px, live_vol, ctx, cfg)
-    micro_bad = _check_book_microstructure(inv_side, inv_book, inv_size, inv_max_px, cfg)
-    if micro_bad is not None:
-        return Signal(reason=f"[反向买] 原策略买 {orig_side}，对侧 {inv_side} 未过盘口检查: {micro_bad}")
-
-    vis_filled, inv_eff_ask, inv_worst_px = walk_ask_vwap(inv_book, inv_size)
-    if vis_filled < inv_size - 1e-6 or not (0.05 <= inv_eff_ask <= inv_max_px + 1e-6):
-        return Signal(
-            reason=f"[反向买] 原策略买 {orig_side}@${orig_sig.signal_price:.2f}，但对侧 {inv_side} 深度不足或价位异常 (ask=${inv_eff_ask:.2f})"
-        )
-
-    need_cash = inv_size * _cash_per_share(inv_eff_ask, cfg, fee_r, fee_e)
-    if ctx.available_capital_usd + 1e-9 < need_cash:
-        return Signal(
-            reason=f"[反向买] 对侧 {inv_side} 可用资金不足 (${ctx.available_capital_usd:.2f} < ${need_cash:.2f})"
-        )
-    if ctx.committed_cost_usd + need_cash > ctx.window_budget_usd + 1e-9:
-        return Signal(
-            reason=f"[反向买] 对侧 {inv_side} 超单窗预算 (${ctx.committed_cost_usd + need_cash:.2f} > ${ctx.window_budget_usd:.2f})"
-        )
-
-    rem_cash = max(0.0, min(ctx.available_capital_usd, ctx.window_budget_usd - ctx.committed_cost_usd))
-    notional_cap_px = _notional_price_cap(inv_size, ctx.max_order_notional_usd)
-    cash_cap_px = rem_cash / inv_size
-    if inv_worst_px > min(notional_cap_px, cash_cap_px) + 1e-6:
-        return Signal(
-            reason=f"[反向买] 对侧 {inv_side} 名义额超限 (ask=${inv_eff_ask:.2f} × {inv_size:.0f}股 > 上限 ${ctx.max_order_notional_usd:.2f})"
-        )
-
-    # 锁死基础滑点缓冲（默认 +2¢），不触发 L1/L2 放宽
-    base_slip = max(0.0, min(float(FAK_SLIPPAGE_HARD_CAP_TICKS), float(cfg.taker_ioc_slippage_ticks)))
-    raw_lim = min(0.95, notional_cap_px, cash_cap_px, round(inv_eff_ask + base_slip, 2))
-    inv_lim = math.floor(raw_lim * 100.0 + 1e-9) / 100.0
-    if inv_lim < inv_worst_px - 1e-6 or inv_lim < 0.01:
-        return Signal(
-            reason=f"[反向买] 对侧 {inv_side} 扫单需 >=${inv_worst_px:.2f}，超过限价封顶 ${inv_lim:.2f}"
-        )
-
-    orig_p_side = raw_p_up if orig_side == "Up" else (1.0 - raw_p_up)
-    return Signal(
-        action="buy",
-        side=inv_side,
-        signal_price=round(inv_eff_ask, 4),
-        limit_price=round(inv_lim, 2),
-        size=inv_size,
-        net_edge=orig_sig.net_edge,
-        intent="entry_lead",
-        reason=(
-            f"[反向买] 原策略买 {orig_side}@${orig_sig.signal_price:.2f}"
-            f"(P*={orig_p_side:.2f},边际={orig_sig.net_edge:+.3f}) -> "
-            f"反手吃单 {inv_side} ask=${inv_eff_ask:.2f} (限价=${inv_lim:.2f}, {inv_size:.0f}股)"
-        ),
     )
 
 
@@ -1055,9 +937,7 @@ def evaluate_signal(
     cfg: StrategyConfig,
     p_up: Optional[float] = None,
 ) -> Signal:
-    """主决策入口：给定当前窗口与盘口快照，返回唯一确定性纯 Taker FAK 决策。"""
-    if cfg.invert_signals:
-        return _evaluate_inverted_signal(pos_up, pos_down, book_up, book_down, spot, ctx, cfg, p_up=p_up)
+    """主决策入口：给定当前窗口与盘口快照，返回唯一确定性纯 Taker FAK 决策（仅正买）。"""
     return _evaluate_forward_signal(pos_up, pos_down, book_up, book_down, spot, ctx, cfg, p_up=p_up)
 
 

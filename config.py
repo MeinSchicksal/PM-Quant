@@ -224,8 +224,7 @@ PARAMS = {
     # pure strategy core ported from pm-live. No exchange/OMS/redeem code exists.
     "USE_LIVE_STRATEGY": _env_bool("PM_USE_LIVE_STRATEGY", True),
     "LIVE_STRATEGY": {
-        # Production values of pm-live build_config (overridable by env for A/B on the server).
-        "invert_signals": _env_bool("PM_LIVE_INVERT", True),
+        # pm-live production values, forward-buy only (inverted-buy path removed in v3.7).
         "taker_fee_rate": _env_float("PM_LIVE_TAKER_FEE_RATE", 0.05),
         "buy_fee_in_shares": True,
         "fee_model": "linear_conservative",

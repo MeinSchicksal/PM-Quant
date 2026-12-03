@@ -34,11 +34,18 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
 
     def test_pm_live_production_defaults_are_loaded(self):
         cfg = build_strategy_config(config.PARAMS["LIVE_STRATEGY"])
-        self.assertTrue(cfg.invert_signals)
         self.assertTrue(cfg.auto_exit_enabled)
         self.assertAlmostEqual(cfg.taker_fee_rate, 0.05)
         self.assertTrue(cfg.buy_fee_in_shares)
         self.assertAlmostEqual(cfg.taker_ioc_slippage_ticks, 0.02)
+
+    def test_inverted_buy_path_does_not_exist(self):
+        # v3.7 is forward-buy only: no flag in config, no field in the strategy core.
+        self.assertNotIn("invert_signals", config.PARAMS["LIVE_STRATEGY"])
+        self.assertFalse(hasattr(StrategyConfig(), "invert_signals"))
+        # A stale override key must be ignored, not re-enable a removed branch.
+        cfg = build_strategy_config({"invert_signals": True})
+        self.assertFalse(hasattr(cfg, "invert_signals"))
 
     def test_tiered_fak_buffer_and_hard_cap(self):
         cfg = StrategyConfig()
@@ -46,9 +53,6 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
         rich = resolve_fak_slippage_ticks(0.30, 0.90, 0.035, 200.0, 14.0, cfg)
         self.assertAlmostEqual(base, 0.02)
         self.assertAlmostEqual(rich, 0.04)
-        # Inverted mode must never auto-widen the buffer.
-        cfg_inv = StrategyConfig(invert_signals=True)
-        self.assertAlmostEqual(resolve_fak_slippage_ticks(0.30, 0.90, 0.035, 200.0, 14.0, cfg_inv), 0.02)
         # Hard cap holds even if misconfigured higher.
         cfg_bad = StrategyConfig(taker_ioc_slippage_ticks=0.20, taker_slippage_ticks_l2=0.30)
         lim = compute_fak_limit_price(0.30, 0.90, 0.035, 200.0, 14.0, 0.99, cfg_bad)
@@ -80,11 +84,11 @@ class TestV37PaperLiveStrategy(unittest.TestCase):
             now=1800000100.0, params=params, cb_active=False, cb_reason="",
             p_fair=0.61, entries_count=0,
         )
-        self.assertIn(decision.action, ("wait", "taker_buy"))
-        if decision.action == "taker_buy":
-            self.assertIn(decision.side, ("Up", "Down"))
-            self.assertIsNotNone(decision.limit_price)
-            self.assertGreaterEqual(decision.size, 5.0)
+        # Forward-only: P*(Up)=0.61 vs Up ask=$0.40 must buy Up, never the inverted Down.
+        self.assertEqual(decision.action, "taker_buy")
+        self.assertEqual(decision.side, "Up")
+        self.assertIsNotNone(decision.limit_price)
+        self.assertGreaterEqual(decision.size, 5.0)
 
     def test_adapter_auto_take_profit_emits_unwind(self):
         adapter = LivePolicyAdapter(config.PARAMS["LIVE_STRATEGY"])

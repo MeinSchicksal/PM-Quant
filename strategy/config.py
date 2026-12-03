@@ -39,7 +39,7 @@ class StrategyConfig:
     entry_min_tau_s: float = 15.0
 
     # 4. Entry / dynamic net edge / tiered FAK buffer
-    invert_signals: bool = False
+    # v3.7: forward-buy only. The pm-live inverted-buy branch was removed entirely.
     entry_min_prob: float = 0.53
     entry_min_price: float = 0.20
     entry_max_price: float = 0.74
